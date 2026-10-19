@@ -1,4 +1,12 @@
-# COL8385 project: problems
+# COL870 project
+Automatic Heuristic Discovery
+
+### Authors
+- Laksh Goel (2023CS10848)
+- Arnav Raj
+- Vijay Balaji
+
+## Problems
 
 ```
 problems/<name>/
