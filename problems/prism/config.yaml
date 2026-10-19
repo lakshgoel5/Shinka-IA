@@ -1,0 +1,34 @@
+# SkyDiscover config: default prompt (prompt.txt) + the fixed generator and budget.
+language: python
+diff_based_generation: true
+max_solution_length: 60000
+max_iterations: 500
+checkpoint_interval: 10
+prompt:
+  system_message: 'You are an expert for model placement on GPUs. Your task is to improve a model placement algorithm
+    by improve the function named compute_model_placement in the intial program that places models to available
+    GPUs.
+
+    The algorithm must MINIMIZE the maximum KVPR across all GPUs while ensuring models can fit into the GPUs'' memory.
+    Note that KVPR is KV cache pressure for a GPU. It indicates how crowded a GPU is. For a specific GPU, its KVPR
+    is computed as sum(model.req_rate/model.slo for model in models) / (GPU_MEM_SIZE - sum(model.model_size for
+    model in models)), where models are the models on this GPU. The generated program should be as simple as possible
+    and the code should be executed correctly without errors.
+
+    '
+llm:
+  api_base: http://localhost:8000/v1
+  models:
+  - name: vllm/qwen3-coder-30b-a3b
+    weight: 1.0
+  temperature: 0.99
+  top_p: 0.95
+  max_tokens: 8000
+  timeout: 600
+search:
+  type: evox
+  share_llm: true
+evaluator:
+  timeout: 360
+  max_retries: 1
+  cascade_evaluation: false

@@ -1,0 +1,40 @@
+# SkyDiscover config: default prompt (prompt.txt) + the fixed generator and budget.
+language: python
+diff_based_generation: true
+max_solution_length: 60000
+max_iterations: 500
+checkpoint_interval: 10
+prompt:
+  system_message: 'You are an expert in cloud infrastructure optimization. Your task is to evolve the
+
+    search_algorithm(src, dsts, G, num_partitions) function to minimize overall
+
+    data transfer cost across multiple clouds.
+
+    Focus on efficiently broadcasting input data to multiple destination nodes by leveraging
+
+    parallel paths and overlapping transfers across networks. Use the BroadCastTopology
+
+    class and make_nx_graph function to identify low-cost routes.
+
+    Prioritize strategies that reduce redundant transfers, balance load across networks,
+
+    and exploit multi-network topologies to minimize cost.
+
+    '
+llm:
+  api_base: http://localhost:8000/v1
+  models:
+  - name: vllm/qwen3-coder-30b-a3b
+    weight: 1.0
+  temperature: 0.99
+  top_p: 0.95
+  max_tokens: 8000
+  timeout: 600
+search:
+  type: evox
+  share_llm: true
+evaluator:
+  timeout: 600
+  max_retries: 1
+  cascade_evaluation: false
