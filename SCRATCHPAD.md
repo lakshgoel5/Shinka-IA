@@ -83,3 +83,33 @@ GEPA can optimize anything that can be expressed as piece of text, and can be sc
 [Blog post on ShinkaEvolve](https://sakana.ai/shinka-evolve/)
 [Youtube](https://youtu.be/EInEmGaMRLc?si=zo4lwRg_nVPFVo8D)
 
+
+## Constraints
+Model:
+- BF16
+- temperature 0.99
+- top-p 0.95
+- max output tokens 8000
+
+Program:
+- initial program given
+- Prompt must not include program code written outside the run, it can use programs written within the run
+- Code and configuration must remain same across tasks, only prompt can change
+
+Free to design prompt and context(prompt.system message)
+Each task can have different prompt
+
+Time:
+- 5hr for prism, cloudcast, signal processing
+- 10hr for triangle and circle
+- 500 evaluation budget
+
+Additional LLM calls for reflection, critique, multi-agent approaches, or other purposes are allowed and do not count toward the evaluation budget.
+
+Setup:
+- log the programs generated throughout each run, including their evaluation scores on train sets and relevant metadata
+- Use this log to score the logged programs on the validation set and select the one you submit
+
+Data:
+- The training set must be used exclusively for heuristic discovery and fitness evaluation during search,
+- while the validation set should be used to select the best heuristic for submission
