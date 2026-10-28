@@ -2,3 +2,4 @@
 *.out
 report.log
 report.pdf
+__pycache__/
