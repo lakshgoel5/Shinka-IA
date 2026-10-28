@@ -113,3 +113,72 @@ Setup:
 Data:
 - The training set must be used exclusively for heuristic discovery and fitness evaluation during search,
 - while the validation set should be used to select the best heuristic for submission
+
+# Thoughts
+Invent a better **search procedure** that helps a fixed LLM discover heuristics under the same 500-evaluation budget
+
+- First reproduce a minimal EvoX-like baseline, with our LLM and LLM settings, and run a pilot of 30–50 evaluations on heilbronn_triangle
+- Log: valid-candidate rate, score improvement per evaluation, operator, parent, failure category, train score, validation score, tokens, and elapsed time. The assignment explicitly expects logging, pilot-based compute estimation, checkpointing, and reporting wall-clock time, token usage, and valid-candidate rate.
+- Assignment says: log the programs generated throughout each run, including their evaluation scores on train sets and relevant metadata
+
+# Motivation:
+Evox periodically rewrites the whole search strategy (parent selection, operator choice, inspiration selection) using an LLM when progress stagnates, over three operators (local refinement, structural variation, free-form). We ask whether a lightweight, statistical controller can adapt the *operator choice* online more cheaply and robustly with a weak generator, using per-candidate, validity-aware rewards instead of LLM-written strategies.
+
+With a fixed 30B generator and only 500 evaluations, I think EvoX’s weak point is the meta-loop. If the same weak model writes the strategies, a broken or degenerate strategy wastes an entire window. A related paper(https://arxiv.org/pdf/2609.40340) from Sept 2026, found that Qwen3.5-9B did not benefit from an added co-evolution loop because it often failed to apply what it retrieved. That’s a different method, so treat it as a hint rather than evidence.
+
+# What Evox does:
+EvoX defines three prompt-level edit operators:
+
+| EvoX operator       | Meaning                                         | Role                           |
+|---------------------|-------------------------------------------------|--------------------------------|
+| Local refinement     | Small, localized change to code or parameters   | Exploitation                   |
+| Structural variation | Redesign the program’s algorithm or overall structure | Exploration                   |
+| Free-form variation  | LLM may make any scope of change                | Flexible/default exploration    |
+
+At each candidate-generation step, the active search strategy chooses a parent program, optionally selects “inspiration” programs, and chooses one of these three operator instructions for the LLM prompt.
+
+## Hypotheses so far to test (falsifiable)
+- H1: With the 30B generator, a non-trivial fraction of LLM-written strategies crash or are degenerate (e.g. one operator forever, no inspirations, no-op), wasting evaluation windows.
+- H2: A dry-run guard with fallback reduces wasted windows and improves sample efficiency.
+- H3: A bandit over the three operators, with no meta LLM calls, is competitive with EvoX at lower compute.
+- H4: The stagnation window matters; a fixed window is wasteful when the valid rate is low.
+
+## Proposed Method(open for changes)
+1. Guarded meta-loop
+   - Dry-run each proposed strategy on a frozen snapshot of the population (0 evaluations).
+   - Pass criteria: no exception, valid parent/operator/inspiration ids, time and token limits respected, not identical in behavior to the previous strategy.
+   - On failure: one retry, then fall back to last good strategy. Log everything.
+2. Validity-aware strategy score
+   - score = progress_in_window * valid_rate_in_window  (normalize progress by |best - initial|)
+3. Bandit controller (no-LLM alternative strategy)
+   - Arms: local, structural, free-form.
+   - Reward: valid(c) * max(0, f(c) - f(parent)) / (|f(best) - f(initial)| + eps).
+   - Discounted or sliding-window Thompson sampling (rewards are sparse and non-stationary).
+4. Same code and config for all five tasks; only prompts differ by task.
+
+Run these exps:
+1. Run EvoX and log
+- fraction of strategies that crash or fail the dry-run criteria
+- evaluations spent under each strategy; improvement per strategy
+- valid-candidate rate by operator and by strategy version
+
+Decision:
+- High strategy failure -> guard has headroom (H1/H2 motivation).
+- Low strategy failure -> pivot to bandit (H3) or window ablation (H4).
+
+Report more than final best score(per candidate and per strategy):
+- Candidate: run_id, seed, task, eval_idx, strategy_id, parent_id, inspiration_ids, operator, valid, failure_category, train_score, val_score (post-hoc only), reward, tokens_in/out, llm_calls, elapsed_time.
+- Strategy: strategy_id, parent_strategy_id, proposed_at_eval, dry_run_passed, failure_reason, evals_used, best_delta, valid_rate, deployed (bool).
+- Never let validation scores influence the search.
+
+## Papers linking
+
+SkyDiscover: evaluation framework / starter kit
+        |
+FunSearch / AlphaEvolve / OpenEvolve: basic LLM-evolution loop
+        |
+EvoX / ShinkaEvolve: improve the search process and efficiency
+        |
+Your contribution: select the edit operator online
+        |
+GEPA: optional, improve or reflect on the prompt used by each operator(Future work)
