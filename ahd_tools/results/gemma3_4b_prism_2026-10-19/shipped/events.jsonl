@@ -1,0 +1,47 @@
+{"t": 1792419956.71218, "ev": "install", "mode": "shipped", "fuzzy": false, "screen": false, "token_budget": 0, "max_evals": 40}
+{"t": 1792420042.706605, "ev": "prompt", "tokens_before": 2156, "tokens_after": 2156, "ctx_before": -1, "ctx_after": -1, "over_8384": false}
+{"t": 1792420097.96316, "ev": "llm", "kind": "solution", "prompt_tokens": 2156, "out_chars": 1819, "lat_s": 55.256}
+{"t": 1792420097.966418, "ev": "parse", "kind": "solution", "outcome": "no_blocks", "mode": "shipped"}
+{"t": 1792420097.97347, "ev": "prompt", "tokens_before": 2190, "tokens_after": 2190, "ctx_before": -1, "ctx_after": -1, "over_8384": false}
+{"t": 1792420155.177758, "ev": "llm", "kind": "solution", "prompt_tokens": 2190, "out_chars": 1876, "lat_s": 57.204}
+{"t": 1792420155.179232, "ev": "parse", "kind": "solution", "outcome": "no_blocks", "mode": "shipped"}
+{"t": 1792420155.183538, "ev": "prompt", "tokens_before": 2205, "tokens_after": 2205, "ctx_before": -1, "ctx_after": -1, "over_8384": false}
+{"t": 1792420222.276483, "ev": "llm", "kind": "solution", "prompt_tokens": 2205, "out_chars": 2239, "lat_s": 67.092}
+{"t": 1792420222.278392, "ev": "parse", "kind": "solution", "outcome": "no_blocks", "mode": "shipped"}
+{"t": 1792420222.2868009, "ev": "prompt", "tokens_before": 2156, "tokens_after": 2156, "ctx_before": -1, "ctx_after": -1, "over_8384": false}
+{"t": 1792420257.4949608, "ev": "llm", "kind": "solution", "prompt_tokens": 2156, "out_chars": 1852, "lat_s": 35.208}
+{"t": 1792420257.496656, "ev": "parse", "kind": "solution", "outcome": "no_blocks", "mode": "shipped"}
+{"t": 1792420257.501687, "ev": "prompt", "tokens_before": 2190, "tokens_after": 2190, "ctx_before": -1, "ctx_after": -1, "over_8384": false}
+{"t": 1792420301.695379, "ev": "llm", "kind": "solution", "prompt_tokens": 2190, "out_chars": 2239, "lat_s": 44.193}
+{"t": 1792420301.6974552, "ev": "parse", "kind": "solution", "outcome": "no_blocks", "mode": "shipped"}
+{"t": 1792420301.7035148, "ev": "prompt", "tokens_before": 2205, "tokens_after": 2205, "ctx_before": -1, "ctx_after": -1, "over_8384": false}
+{"t": 1792420370.107018, "ev": "llm", "kind": "solution", "prompt_tokens": 2205, "out_chars": 4192, "lat_s": 68.403}
+{"t": 1792420370.1090162, "ev": "parse", "kind": "solution", "outcome": "no_blocks", "mode": "shipped"}
+{"t": 1792420370.114903, "ev": "prompt", "tokens_before": 2156, "tokens_after": 2156, "ctx_before": -1, "ctx_after": -1, "over_8384": false}
+{"t": 1792420415.412152, "ev": "llm", "kind": "solution", "prompt_tokens": 2156, "out_chars": 2239, "lat_s": 45.297}
+{"t": 1792420415.413924, "ev": "parse", "kind": "solution", "outcome": "no_blocks", "mode": "shipped"}
+{"t": 1792420415.4196951, "ev": "prompt", "tokens_before": 2190, "tokens_after": 2190, "ctx_before": -1, "ctx_after": -1, "over_8384": false}
+{"t": 1792422056.668421, "ev": "llm", "kind": "solution", "prompt_tokens": 2190, "out_chars": 2409, "lat_s": 1641.172}
+{"t": 1792422056.7585652, "ev": "parse", "kind": "solution", "outcome": "no_blocks", "mode": "shipped"}
+{"t": 1792422056.800152, "ev": "prompt", "tokens_before": 2205, "tokens_after": 2205, "ctx_before": -1, "ctx_after": -1, "over_8384": false}
+{"t": 1792422486.1399722, "ev": "llm", "kind": "solution", "prompt_tokens": 2205, "out_chars": 2239, "lat_s": 429.339}
+{"t": 1792422486.141767, "ev": "parse", "kind": "solution", "outcome": "no_blocks", "mode": "shipped"}
+{"t": 1792422486.148531, "ev": "prompt", "tokens_before": 2156, "tokens_after": 2156, "ctx_before": -1, "ctx_after": -1, "over_8384": false}
+{"t": 1792422555.3447192, "ev": "llm", "kind": "solution", "prompt_tokens": 2156, "out_chars": 2610, "lat_s": 69.191}
+{"t": 1792422555.34707, "ev": "parse", "kind": "solution", "outcome": "no_blocks", "mode": "shipped"}
+{"t": 1792422555.352746, "ev": "prompt", "tokens_before": 2190, "tokens_after": 2190, "ctx_before": -1, "ctx_after": -1, "over_8384": false}
+{"t": 1792422643.0937212, "ev": "llm", "kind": "solution", "prompt_tokens": 2190, "out_chars": 2079, "lat_s": 87.74}
+{"t": 1792422643.096042, "ev": "parse", "kind": "solution", "outcome": "no_blocks", "mode": "shipped"}
+{"t": 1792422643.104204, "ev": "prompt", "tokens_before": 2205, "tokens_after": 2205, "ctx_before": -1, "ctx_after": -1, "over_8384": false}
+{"t": 1792422760.4794319, "ev": "llm", "kind": "solution", "prompt_tokens": 2205, "out_chars": 1974, "lat_s": 117.374}
+{"t": 1792422760.484941, "ev": "parse", "kind": "solution", "outcome": "no_blocks", "mode": "shipped"}
+{"t": 1792422760.506625, "ev": "prompt", "tokens_before": 2156, "tokens_after": 2156, "ctx_before": -1, "ctx_after": -1, "over_8384": false}
+{"t": 1792422885.818927, "ev": "llm", "kind": "solution", "prompt_tokens": 2156, "out_chars": 2414, "lat_s": 125.311}
+{"t": 1792422885.821187, "ev": "parse", "kind": "solution", "outcome": "no_blocks", "mode": "shipped"}
+{"t": 1792422885.832639, "ev": "prompt", "tokens_before": 2190, "tokens_after": 2190, "ctx_before": -1, "ctx_after": -1, "over_8384": false}
+{"t": 1792423010.0926552, "ev": "llm", "kind": "solution", "prompt_tokens": 2190, "out_chars": 2377, "lat_s": 124.259}
+{"t": 1792423010.096256, "ev": "parse", "kind": "solution", "outcome": "no_blocks", "mode": "shipped"}
+{"t": 1792423010.105937, "ev": "prompt", "tokens_before": 2205, "tokens_after": 2205, "ctx_before": -1, "ctx_after": -1, "over_8384": false}
+{"t": 1792423141.522964, "ev": "llm", "kind": "solution", "prompt_tokens": 2205, "out_chars": 2840, "lat_s": 131.416}
+{"t": 1792423141.525853, "ev": "parse", "kind": "solution", "outcome": "no_blocks", "mode": "shipped"}
+{"t": 1792423141.540264, "ev": "prompt", "tokens_before": 2156, "tokens_after": 2156, "ctx_before": -1, "ctx_after": -1, "over_8384": false}

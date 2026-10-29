@@ -1,0 +1,15 @@
+#!/bin/bash
+# 5-minute probe job: which GPU, does the compute node have internet, which dirs exist.
+# Submit:  qsub -P <your-project> ahd_tools/hpc/gpu_probe.pbs     (output lands in the submission directory)
+# The `debug` queue (30 min max) has cost factor 0 on Pragya, so this is free.
+#PBS -N gpu_probe
+#PBS -q debug
+#PBS -l select=1:ncpus=8:ngpus=1:mem=64gb
+#PBS -l walltime=00:05:00
+#PBS -j oe
+cd "$PBS_O_WORKDIR"
+hostname; date; nproc; free -g | head -2
+nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv
+for u in https://huggingface.co https://pypi.org https://github.com; do echo "== $u: $(curl -sI --max-time 8 $u | head -1)"; done
+env | grep -i proxy; python3 --version
+ls -ld /scratch /flash "$HOME"

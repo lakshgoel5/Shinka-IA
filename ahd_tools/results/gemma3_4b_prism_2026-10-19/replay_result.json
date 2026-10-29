@@ -1,0 +1,43 @@
+{
+  "n_attempts": 20,
+  "arms": {
+    "shipped (exact)": {
+      "mean_delta_valid": NaN
+    },
+    "tolerant": {
+      "mean_delta_valid": NaN
+    },
+    "tolerant+fuzzy": {
+      "mean_delta_valid": NaN
+    },
+    "tolerant_atomic": {
+      "mean_delta_valid": NaN
+    },
+    "shipped + screen": {
+      "mean_delta_valid": NaN
+    },
+    "tolerant + screen": {
+      "mean_delta_valid": NaN
+    },
+    "shipped + rewrite": {
+      "spliced": 20,
+      "applied": 20,
+      "screen_ok": 20,
+      "noop": 10,
+      "valid": 11,
+      "better": 1,
+      "equal": 10,
+      "mean_delta_valid": 0.01242544246876711
+    },
+    "tolerant+rewrite+screen": {
+      "spliced": 20,
+      "applied": 20,
+      "noop": 10,
+      "screen_ok": 1,
+      "valid": 1,
+      "better": 1,
+      "equal": 0,
+      "mean_delta_valid": 0.1366798671564382
+    }
+  }
+}

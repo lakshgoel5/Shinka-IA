@@ -1,0 +1,17 @@
+{"t": 1792422515.749006, "ev": "install", "mode": "tolerant", "fuzzy": false, "screen": true, "rewrite": true, "token_budget": 8250, "max_evals": 12}
+{"t": 1792422532.253883, "ev": "prompt", "tokens_before": 2156, "tokens_after": 2156, "ctx_before": 0, "ctx_after": 0, "over_8384": false}
+{"t": 1792422591.928898, "ev": "llm", "kind": "solution", "prompt_tokens": 2156, "out_chars": 1645, "lat_s": 59.673}
+{"t": 1792422591.940759, "ev": "parse", "kind": "solution", "outcome": "stub", "mode": "tolerant"}
+{"t": 1792422591.954698, "ev": "prompt", "tokens_before": 2190, "tokens_after": 2190, "ctx_before": 0, "ctx_after": 0, "over_8384": false}
+{"t": 1792422708.86048, "ev": "llm", "kind": "solution", "prompt_tokens": 2190, "out_chars": 2239, "lat_s": 116.905}
+{"t": 1792422708.8738618, "ev": "parse", "kind": "solution", "outcome": "noop_ast", "mode": "tolerant"}
+{"t": 1792422708.88531, "ev": "prompt", "tokens_before": 2206, "tokens_after": 2206, "ctx_before": 0, "ctx_after": 0, "over_8384": false}
+{"t": 1792422831.499151, "ev": "llm", "kind": "solution", "prompt_tokens": 2206, "out_chars": 2239, "lat_s": 122.611}
+{"t": 1792422831.5124428, "ev": "parse", "kind": "solution", "outcome": "noop_ast", "mode": "tolerant"}
+{"t": 1792422831.538229, "ev": "prompt", "tokens_before": 2156, "tokens_after": 2156, "ctx_before": 0, "ctx_after": 0, "over_8384": false}
+{"t": 1792422948.094749, "ev": "llm", "kind": "solution", "prompt_tokens": 2156, "out_chars": 2239, "lat_s": 116.547}
+{"t": 1792422948.107334, "ev": "parse", "kind": "solution", "outcome": "noop_ast", "mode": "tolerant"}
+{"t": 1792422948.124147, "ev": "prompt", "tokens_before": 2191, "tokens_after": 2191, "ctx_before": 0, "ctx_after": 0, "over_8384": false}
+{"t": 1792423079.459295, "ev": "llm", "kind": "solution", "prompt_tokens": 2191, "out_chars": 2240, "lat_s": 131.333}
+{"t": 1792423079.478305, "ev": "parse", "kind": "solution", "outcome": "noop_ast", "mode": "tolerant"}
+{"t": 1792423079.4981, "ev": "prompt", "tokens_before": 2207, "tokens_after": 2207, "ctx_before": 0, "ctx_after": 0, "over_8384": false}

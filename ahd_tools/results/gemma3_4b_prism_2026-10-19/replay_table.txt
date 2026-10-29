@@ -1,0 +1,11 @@
+20 logged solution attempts (raw responses with their parents)
+
+arm                      blocks? applied screen-ok valid >parent =parent syntax noop  mean dScore(valid)
+shipped (exact)                0       0         0     0       0       0      0    0  +nan   (spliced rewrites: 0)
+tolerant                       0       0         0     0       0       0      0    0  +nan   (spliced rewrites: 0)
+tolerant+fuzzy                 0       0         0     0       0       0      0    0  +nan   (spliced rewrites: 0)
+tolerant_atomic                0       0         0     0       0       0      0    0  +nan   (spliced rewrites: 0)
+shipped + screen               0       0         0     0       0       0      0    0  +nan   (spliced rewrites: 0)
+tolerant + screen              0       0         0     0       0       0      0    0  +nan   (spliced rewrites: 0)
+shipped + rewrite              0      20        20    11       1      10      0   10  +0.0124   (spliced rewrites: 20)
+tolerant+rewrite+screen        0      20         1     1       1       0      0   10  +0.1367   (spliced rewrites: 20)
