@@ -13,6 +13,7 @@ source /home/cse/btech/cs1230848/Sem7/COL870/project/vllm_env/bin/activate
 export HF_HUB_OFFLINE=1 PYTHONUNBUFFERED=1 TOKENIZERS_PARALLELISM=false
 export EVAL_PARALLEL=8 VLLM_USE_FLASHINFER_SAMPLER=0 TORCHINDUCTOR_COMPILE_THREADS=1
 export VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
+PY="/home/cse/btech/cs1230848/Sem7/COL870/project/COL870_Research/.venv/bin/python"
 unset http_proxy https_proxy ftp_proxy HTTP_PROXY HTTPS_PROXY
 bash /home/cse/btech/cs1230848/Sem7/COL870/project/serve_qwen.sh > jobs/logs/vllm_evox_circle_packing_rect.log 2>&1 &
 VLLM_PID=$!
@@ -23,5 +24,4 @@ for i in $(seq 1 180); do
   sleep 10
 done
 curl -sf http://localhost:8000/v1/models >/dev/null || { tail -60 jobs/logs/vllm_evox_circle_packing_rect.log; exit 1; }
-/home/cse/btech/cs1230848/Sem7/COL870/project/COL870_Research/papers/P8_SkyDiscover/.venv/bin/python \
-  run_skydiscover.py circle_packing_rect --output COL870_Research/outputs/evox/circle_packing_rect_baseline
+"$PY" run_skydiscover.py circle_packing_rect --output COL870_Research/outputs/evox/circle_packing_rect_baseline
