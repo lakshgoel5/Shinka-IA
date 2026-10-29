@@ -11,7 +11,7 @@ cd "$PBS_O_WORKDIR"
 mkdir -p jobs/logs
 source /home/cse/btech/cs1230848/Sem7/COL870/project/vllm_env/bin/activate
 export HF_HUB_OFFLINE=1 PYTHONUNBUFFERED=1 TOKENIZERS_PARALLELISM=false
-export EVAL_PARALLEL=8 VLLM_USE_FLASHINFER_SAMPLER=0 TORCHINDORCTOR_COMPILE_THREADS=1
+export EVAL_PARALLEL=8 VLLM_USE_FLASHINFER_SAMPLER=0 TORCHINDUCTOR_COMPILE_THREADS=1
 export VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
 unset http_proxy https_proxy ftp_proxy HTTP_PROXY HTTPS_PROXY
 bash /home/cse/btech/cs1230848/Sem7/COL870/project/serve_qwen.sh > jobs/logs/vllm_evox_circle_packing_rect.log 2>&1 &
