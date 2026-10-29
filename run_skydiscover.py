@@ -10,7 +10,7 @@ import asyncio
 from pathlib import Path
 
 from skydiscover import Runner
-from skydiscover.optimize.config import load_config
+from skydiscover.optimize.config import apply_overrides, load_config
 
 
 ROOT = Path(__file__).resolve().parent
@@ -45,6 +45,17 @@ def parse_args() -> argparse.Namespace:
         help="Directory for SkyDiscover output",
     )
     parser.add_argument(
+        "--api-base",
+        default=None,
+        help=(
+            "Override config.yaml's llm.api_base (e.g. "
+            "http://<gpu-node-hostname>:8000/v1 to point a CPU-only job at a "
+            "vLLM server running on a different node). Config files are left "
+            "untouched; the override is applied in-process to config.llm and "
+            "config.llm.guide_models/evaluator_models before the run starts."
+        ),
+    )
+    parser.add_argument(
         "--checkpoint",
         type=Path,
         default=None,
@@ -63,7 +74,11 @@ def parse_args() -> argparse.Namespace:
 
 
 async def run(
-    problem: str, iterations: int | None, output: Path | None, checkpoint: Path | None
+    problem: str,
+    iterations: int | None,
+    output: Path | None,
+    checkpoint: Path | None,
+    api_base: str | None,
 ) -> int:
     problem_dir = PROBLEMS_ROOT / problem
     config = load_config(problem_dir / "config.yaml")
@@ -72,6 +87,13 @@ async def run(
     system_prompt = (problem_dir / "prompt.txt").read_text(encoding="utf-8")
     config.context_builder.system_message = system_prompt
     config.llm.update_model_params({"system_message": system_prompt}, overwrite=True)
+
+    if api_base:
+        # Same override for every task; config.yaml files are untouched —
+        # this only changes which host:port the LLM calls go to (e.g. a
+        # shared vLLM server on a GPU node reached from a CPU-only node).
+        apply_overrides(config, api_base=api_base)
+        print(f"Overriding llm.api_base -> {api_base}")
 
     runner = Runner(
         evaluation_file=str(problem_dir / "evaluator.py"),
@@ -101,7 +123,9 @@ async def run(
 
 def main() -> int:
     args = parse_args()
-    return asyncio.run(run(args.problem, args.iterations, args.output, args.checkpoint))
+    return asyncio.run(
+        run(args.problem, args.iterations, args.output, args.checkpoint, args.api_base)
+    )
 
 
 if __name__ == "__main__":
