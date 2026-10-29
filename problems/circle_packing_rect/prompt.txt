@@ -18,9 +18,16 @@ score = (sum of the 21 radii) / 2.3658321334167627, so 1.0 matches the best know
 HOW TO SEARCH (ideas, not a canned solution)
 Treat (x, y, r) as joint decision variables. A constrained nonlinear local solver (for example scipy.optimize.minimize with SLSQP or trust-constr) with pair-distance and bound inequalities is the natural workhorse. Start from several different layouts (hexagonal / lattice rows, random feasible disks, a few aspect ratios such as near-square and elongated) and keep the best. Use enough iterations, then a repair pass so a slightly infeasible local optimum still returns a valid packing.
 
+FINISH WITH A REPAIR STEP (always)
+Solver output is almost always slightly infeasible (by 1e-4 to 1e-3), and a violation of even 1e-6 scores 0. Whatever you compute, the last lines of circle_packing21 must make the result valid:
+  1. clip every radius to >= 0;
+  2. for every pair compute dist / (ri + rj); let s be the smallest of these ratios; if s < 1, multiply all radii by s (times 1 - 1e-9);
+  3. compute the bounding box width w and height h from x +/- r and y +/- r; if w + h > 2, multiply all centres and radii by 2 / (w + h) (times 1 - 1e-9).
+Do this even when the solver reports success. Keep this repair when you edit the program.
+
 ENVIRONMENT AND LIMITS
 - numpy, scipy, pandas and networkx are installed; nothing else.
-- The call must finish in well under 360 seconds; aim for 90 seconds or less. Do not use multiprocessing (it crashes inside the evaluator); threads are fine.
+- The call must finish in well under 360 seconds; aim for 60 seconds or less. A call over 360 seconds scores 0, so cap every solver (maxiter / a time check) and use only a few starts. Do not use multiprocessing (it crashes inside the evaluator); threads are fine.
 - Fix random seeds so results are reproducible.
 
 HOW TO REPLY (this overrides any other instruction about reply format)

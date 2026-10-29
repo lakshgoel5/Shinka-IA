@@ -13,9 +13,12 @@ Only numpy is imported (as `np`); there is no bare `sqrt`, `pi`, etc. in scope. 
 SCORING
 score = (area of the smallest triangle) / (area of the big triangle) / 0.03653, so 1.0 matches the best known value. Any valid, well-spread placement scores above 0; an invalid one scores exactly 0, so validity comes first. Duplicate or nearly collinear points make the minimum area tiny.
 
+FINISH WITH A REPAIR STEP (always)
+The last lines of heilbronn_triangle11 must make the result valid whatever the search produced: set y = max(y, 0); then clip x into [y / sqrt(3), 1 - y / sqrt(3)]; then re-check y <= sqrt(3) * min(x, 1 - x) and lower y if needed. Do this for every point even when a solver reports success, and keep this repair when you edit the program.
+
 ENVIRONMENT AND LIMITS
 - numpy, scipy, pandas and networkx are installed; nothing else.
-- The call must finish in well under 360 seconds; aim for 60 seconds or less. Do not use multiprocessing (it crashes inside the evaluator); threads are fine.
+- The call must finish in well under 360 seconds; aim for 60 seconds or less. A call over 360 seconds scores 0, so cap every solver (maxiter / a time check) and use only a few restarts. Do not use multiprocessing (it crashes inside the evaluator); threads are fine.
 - Fix random seeds so results are reproducible.
 
 HOW TO REPLY (this overrides any other instruction about reply format)

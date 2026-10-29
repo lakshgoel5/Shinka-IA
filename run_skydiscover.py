@@ -70,7 +70,70 @@ def parse_args() -> argparse.Namespace:
             "from checkpoint_250, pass --iterations 250."
         ),
     )
+    parser.add_argument(
+        "--arm",
+        choices=sorted(ARMS),
+        default="stock",
+        help=(
+            "Search-procedure arm (see ARMS in this file). 'stock' = unmodified EvoX, nothing from ahd/ is "
+            "installed. Other arms switch on the opt-in harness features in ahd/ahd_patches.py."
+        ),
+    )
+    parser.add_argument(
+        "--env",
+        action="append",
+        default=[],
+        metavar="AHD_X=val",
+        help="Extra harness switch on top of the arm (repeatable), e.g. --env AHD_STAG_REL=0.001",
+    )
+    parser.add_argument(
+        "--switch-interval",
+        type=int,
+        default=None,
+        help="Override search.switch_interval (EvoX stagnation iterations before strategy evolution); "
+        "use a huge number to switch strategy evolution off.",
+    )
+    parser.add_argument(
+        "--max-evals",
+        type=int,
+        default=0,
+        help="Stop after this many real candidate evaluations (0 = off); counts evaluations, not attempts.",
+    )
     return parser.parse_args()
+
+
+# Harness features per arm. Everything is off for 'stock'. The same code and the same flags run on every task.
+_BASE = {"AHD_SCREEN": "1", "AHD_TOKEN_BUDGET": "8250"}
+ARMS = {
+    "stock": {},
+    "safe": dict(_BASE),                                            # screens + token budget + logging
+    "valid": {**_BASE, "AHD_VALID_ONLY": "1", "AHD_BOOTSTRAP": "1"},  # + valid-only parents, bootstrap note
+    "valid_nometa": {**_BASE, "AHD_VALID_ONLY": "1", "AHD_BOOTSTRAP": "1", "_SWITCH": "100000"},  # strategy evolution off
+    "valid_stag": {**_BASE, "AHD_VALID_ONLY": "1", "AHD_BOOTSTRAP": "1", "AHD_STAG_REL": "0.001"},
+}
+
+
+def install_ahd(arm: str, extra_env: list, output: Path | None, max_evals: int) -> dict:
+    """Set the AHD_* switches for this arm and install the patches. Returns the resolved switches."""
+    import os
+    import sys
+
+    sw = {k: v for k, v in ARMS[arm].items() if not k.startswith("_")}
+    for kv in extra_env:
+        k, _, v = kv.partition("=")
+        sw[k] = v
+    if max_evals:
+        sw["AHD_MAX_EVALS"] = str(max_evals)
+    if arm == "stock" and not sw:
+        return {}
+    out = output if output is not None else ROOT / "outputs" / "adhoc"
+    sw.setdefault("AHD_LOG_DIR", str(out / "ahd_logs"))
+    os.environ.update(sw)
+    sys.path.insert(0, str(ROOT / "ahd"))
+    import ahd_patches
+
+    ahd_patches.install()
+    return sw
 
 
 async def run(
@@ -79,9 +142,21 @@ async def run(
     output: Path | None,
     checkpoint: Path | None,
     api_base: str | None,
+    arm: str = "stock",
+    extra_env: list | None = None,
+    switch_interval: int | None = None,
+    max_evals: int = 0,
 ) -> int:
     problem_dir = PROBLEMS_ROOT / problem
     config = load_config(problem_dir / "config.yaml")
+    sw = install_ahd(arm, extra_env or [], output, max_evals)
+    if sw:
+        print(f"AHD arm '{arm}' active: {sw}")
+    if switch_interval is None and "_SWITCH" in ARMS[arm]:
+        switch_interval = int(ARMS[arm]["_SWITCH"])
+    if switch_interval is not None:
+        config.search.switch_interval = switch_interval
+        print(f"search.switch_interval -> {switch_interval}")
 
     # prompt.txt is the only problem-level customization.
     system_prompt = (problem_dir / "prompt.txt").read_text(encoding="utf-8")
@@ -124,7 +199,10 @@ async def run(
 def main() -> int:
     args = parse_args()
     return asyncio.run(
-        run(args.problem, args.iterations, args.output, args.checkpoint, args.api_base)
+        run(
+            args.problem, args.iterations, args.output, args.checkpoint, args.api_base,
+            args.arm, args.env, args.switch_interval, args.max_evals,
+        )
     )
 
 

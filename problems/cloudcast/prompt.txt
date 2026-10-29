@@ -14,15 +14,17 @@ HOW TO FILL THE TOPOLOGY
 Each partition j in range(num_partitions), as a string key internally, needs a contiguous path of edges from src to that dst. Every triple must be [edge_src, edge_dst, edge_attr_dict] with the real G[u][v] dict (the simulator reads "cost" and "throughput" from it). Paths must use existing edges, start at src, not skip nodes, and end at dst. A missing destination, empty partition, broken path or exception scores 0 for that configuration.
 
 COST THE SIMULATOR CHARGES
-The union of all partition paths becomes a flow graph. Partition ids that share an edge are counted once on that edge (a set), so overlay multicast / shared prefixes save egress. Cost = (sum over edges of |partitions_on_edge| * data_vol/num_partitions * cost) + (VM time cost). Transfer time for a dest is the slowest of its partitions (volume/partition divided by the bottleneck flow on that path); global time is the max over dests. Flow on an edge is capped by throughput and then split when a node exceeds provider ingress/egress limits, so stacking many edges on one node can stall everyone. VM cost grows with that runtime and with how many regions appear in the graph, so extra hops are not free. data_vol is large (hundreds of GB). Intra-cloud edges are usually cheaper than cross-cloud egress.
+Total cost = egress cost + VM cost.
+- Egress: for every edge (u, v) and every partition j, if ANY destination's path for partition j uses that edge, you pay (data_vol / num_partitions) * G[u][v]["cost"] once. If several destinations route partition j over the same edge, that edge is paid once for that partition. So only the set of distinct (edge, partition) pairs matters, not how many destinations use them.
+- VM cost: (number of distinct regions touched) * (small hourly rate) * (transfer time). In practice this is a few cents, negligible next to egress (tens to hundreds of dollars), so differences in transfer time or in throughput do not change the score noticeably.
+- Every destination must receive every partition. Paths for different partitions or destinations may differ, but each extra distinct edge adds egress, so spreading partitions over different routes never makes a configuration cheaper than routing them all the same way.
+- Routes may pass through regions that are not destinations (relays). Prices differ strongly by provider pair: staying inside one provider is much cheaper than leaving it, and the cheapest route to each destination on its own is not always the cheapest way to serve all destinations together.
+- data_vol is large (hundreds of GB), so each saved edge matters.
 
-The seed sends every partition along the cheapest src→dst shortest path independently. That duplicates work, ignores parallel disjoint paths, and does not choose relays.
+The seed computes a cheapest path for each destination separately. Its score is the baseline to beat; a program that routes identically scores exactly the same, so refactoring without changing the routes gains nothing.
 
 SCORING
-Per configuration: 1 / (1 + cost). Reported score is the mean over several source/destination sets (intra-AWS, intra-Azure, intra-GCP, and mixed-cloud). Invalid / timeout / crash = 0, so a valid overlay that is only slightly cheaper still beats a clever crash.
-
-HOW TO SEARCH (ideas, not a canned solution)
-Build an overlay: send each partition once toward a cheap relay (or along a Steiner-like tree on G) and fan out, so many destinations share prefix edges for the same partition id. Stripe different partitions onto different high-throughput, low-cost paths so transfers overlap in time. Prefer staying inside one provider when dests are intra-cloud; for mixed dests, cross the expensive inter-cloud cut few times. Copy G before mutating it. If a construction fails, fall back to per-dest shortest paths so the result stays valid.
+Per configuration: 1 / (1 + cost). Reported score is the mean over several source/destination sets (intra-AWS, intra-Azure, intra-GCP, and mixed-cloud). Invalid / timeout / crash = 0, so a valid overlay that is only slightly cheaper still beats a clever crash. Copy G before mutating it. If a construction fails, fall back to per-destination cheapest paths so the result stays valid.
 
 ENVIRONMENT AND LIMITS
 - numpy, scipy, pandas and networkx are installed; nothing else.
