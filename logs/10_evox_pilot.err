@@ -1,0 +1,82 @@
+Unknown model 'qwen3-coder-30b-a3b': no provider matched. Use 'provider/model' format (e.g. 'openai/my-model') or set api_base explicitly.
+Unknown model 'qwen3-coder-30b-a3b': no provider matched. Use 'provider/model' format (e.g. 'openai/my-model') or set api_base explicitly.
+Unknown model 'qwen3-coder-30b-a3b': no provider matched. Use 'provider/model' format (e.g. 'openai/my-model') or set api_base explicitly.
+Unknown model 'qwen3-coder-30b-a3b': no provider matched. Use 'provider/model' format (e.g. 'openai/my-model') or set api_base explicitly.
+16:46:09 [controller] Meta-search LLM connectivity verified (guide: http://localhost:8000/v1, meta: http://localhost:8000/v1)
+16:46:24 [default_discovery_controller] Iteration 1: Program 781bb79d-1014-42e1-b966-636863b702ff (parent: 4a207290-d31c-4a16-9932-870ce7f749fb) completed in 12.39s (llm: 12.33s, eval: 0.07s)
+16:46:33 [default_discovery_controller] Iteration 2: Program 1f0e8d5e-f4c8-45ab-a042-f9d288ebc284 (parent: 4a207290-d31c-4a16-9932-870ce7f749fb) completed in 8.17s (llm: 8.11s, eval: 0.07s)
+16:46:33 [default_discovery_controller] 🌟 New best solution found at iteration 2
+16:46:55 [default_discovery_controller] Iteration 3: Program 05dbdab0-154c-47f5-bb91-f1e938c0fc7f (parent: 1f0e8d5e-f4c8-45ab-a042-f9d288ebc284) completed in 22.09s (llm: 18.08s, eval: 4.00s)
+16:47:12 [default_discovery_controller] Iteration 4: Program 17982322-2703-4f30-b182-7c2abb12a34e (parent: 1f0e8d5e-f4c8-45ab-a042-f9d288ebc284) completed in 17.73s (llm: 16.90s, eval: 0.83s)
+16:47:34 [default_discovery_controller] Iteration 5: Program 82685a88-8281-4783-bdb8-b628823ea60e (parent: 05dbdab0-154c-47f5-bb91-f1e938c0fc7f) completed in 21.81s (llm: 21.75s, eval: 0.06s)
+16:47:52 [default_discovery_controller] Iteration 6: Program 5ea05df0-9890-4a8a-9bbe-fd0b65767878 (parent: 1f0e8d5e-f4c8-45ab-a042-f9d288ebc284) completed in 17.82s (llm: 17.40s, eval: 0.42s)
+16:48:07 WARNING [default_discovery_controller] Evaluation failed (attempt 1/3): validity=0, error=Failed to add 10 programs and sample: unhashable type: 'EvolvedProgram'
+16:48:35 [default_discovery_controller] Iteration 7: Program 0453f1b1-4409-40a4-b536-74c776b92e0b (parent: 781bb79d-1014-42e1-b966-636863b702ff) completed in 13.70s (llm: 13.67s, eval: 0.03s)
+16:48:58 [default_discovery_controller] Iteration 8: Program 80e4bf3d-c801-487b-ab0a-f87c5be2154c (parent: 0453f1b1-4409-40a4-b536-74c776b92e0b) completed in 22.85s (llm: 22.42s, eval: 0.43s)
+16:49:20 [default_discovery_controller] Iteration 9: Program 6b33fb5b-f920-4291-93fa-7c6846fcdf55 (parent: 0453f1b1-4409-40a4-b536-74c776b92e0b) completed in 21.29s (llm: 21.24s, eval: 0.06s)
+16:49:31 [default_discovery_controller] Iteration 10: Program 6fd72a58-92f2-48cb-a63d-c0b94b89497b (parent: 781bb79d-1014-42e1-b966-636863b702ff) completed in 11.98s (llm: 11.95s, eval: 0.03s)
+16:49:32 [runner] Checkpoint 10: best=combined_score=0.0070, n_instances=1.0000, n_failed=0.0000, n_timeout=0.0000
+16:50:02 [default_discovery_controller] Iteration 11: Program 3d4ddfcd-c929-4f5a-8d0c-a32df788c020 (parent: 05dbdab0-154c-47f5-bb91-f1e938c0fc7f) completed in 30.25s (llm: 25.96s, eval: 4.30s)
+16:50:36 WARNING [default_discovery_controller] Diff blocks found but none matched parent solution (iteration=12, attempt 1/3).
+16:50:56 [default_discovery_controller] Iteration 12: Program dd04d64a-e7e9-4b65-a8f5-275dbdc34f01 (parent: 1f0e8d5e-f4c8-45ab-a042-f9d288ebc284) completed in 30.74s (llm: 17.91s, eval: 2.31s)
+16:51:26 [default_discovery_controller] Iteration 14: Program a31f71b8-1733-431c-8a7a-9835e09cca45 (parent: 1f0e8d5e-f4c8-45ab-a042-f9d288ebc284) completed in 30.15s (llm: 18.46s, eval: 11.68s)
+16:51:47 [default_discovery_controller] Iteration 15: Program c9ac37a2-5989-499f-af63-11af42ee964a (parent: 1f0e8d5e-f4c8-45ab-a042-f9d288ebc284) completed in 20.41s (llm: 18.07s, eval: 2.34s)
+16:52:09 [default_discovery_controller] Iteration 16: Program 3ad5aa6b-da27-4470-84ac-ae1242eba730 (parent: 1f0e8d5e-f4c8-45ab-a042-f9d288ebc284) completed in 22.26s (llm: 18.26s, eval: 4.01s)
+16:52:36 [default_discovery_controller] Iteration 17: Program 9455262e-70cd-421b-9aca-51715530a1a4 (parent: 1f0e8d5e-f4c8-45ab-a042-f9d288ebc284) completed in 26.83s (llm: 18.25s, eval: 8.57s)
+16:53:18 [default_discovery_controller] Iteration 18: Program 40d0f1ce-9eae-422a-a396-d914e44b40ec (parent: 9455262e-70cd-421b-9aca-51715530a1a4) completed in 26.75s (llm: 22.73s, eval: 4.01s)
+16:53:40 [default_discovery_controller] Iteration 19: Program 3c6373c3-9d04-4512-8f99-66e430b80690 (parent: c9ac37a2-5989-499f-af63-11af42ee964a) completed in 22.93s (llm: 22.83s, eval: 0.10s)
+16:53:54 [default_discovery_controller] Iteration 20: Program 70b14c77-51c7-40b2-a753-e7ebae3e5552 (parent: 781bb79d-1014-42e1-b966-636863b702ff) completed in 13.92s (llm: 13.89s, eval: 0.03s)
+16:53:54 [runner] Checkpoint 20: best=combined_score=0.0070, n_instances=1.0000, n_failed=0.0000, n_timeout=0.0000
+16:54:18 [default_discovery_controller] Iteration 21: Program 74883c64-cc84-4cd9-8cc6-e02b547ffe83 (parent: a31f71b8-1733-431c-8a7a-9835e09cca45) completed in 23.25s (llm: 23.13s, eval: 0.12s)
+16:54:18 [default_discovery_controller] 🌟 New best solution found at iteration 21
+16:54:42 [default_discovery_controller] Iteration 22: Program ee40e047-2607-4189-8b81-c07ba6c22923 (parent: 74883c64-cc84-4cd9-8cc6-e02b547ffe83) completed in 24.03s (llm: 23.61s, eval: 0.42s)
+16:54:42 [default_discovery_controller] 🌟 New best solution found at iteration 22
+16:55:10 [default_discovery_controller] Iteration 23: Program 9a384573-ecfd-4133-976c-db32d62d6377 (parent: 3d4ddfcd-c929-4f5a-8d0c-a32df788c020) completed in 28.46s (llm: 28.23s, eval: 0.23s)
+16:55:30 [default_discovery_controller] Iteration 24: Program 1464dd81-838e-4e46-b8a9-7fc9c9f77c46 (parent: 1f0e8d5e-f4c8-45ab-a042-f9d288ebc284) completed in 19.64s (llm: 18.81s, eval: 0.83s)
+16:55:45 [default_discovery_controller] Iteration 25: Program 27e894f9-83e6-4bcc-a7f5-7642e5eecdfb (parent: ee40e047-2607-4189-8b81-c07ba6c22923) completed in 15.08s (llm: 14.21s, eval: 0.87s)
+16:56:01 [default_discovery_controller] Iteration 26: Program e91fdfbb-f552-4d89-9dac-1ddba8a835cc (parent: 80e4bf3d-c801-487b-ab0a-f87c5be2154c) completed in 16.10s (llm: 15.17s, eval: 0.93s)
+16:56:22 [default_discovery_controller] Iteration 27: Program 69ba7ac9-487a-476d-a476-a931f642dcd8 (parent: 1f0e8d5e-f4c8-45ab-a042-f9d288ebc284) completed in 21.15s (llm: 20.71s, eval: 0.45s)
+16:56:22 [default_discovery_controller] 🌟 New best solution found at iteration 27
+16:56:46 [default_discovery_controller] Iteration 28: Program 0a7c9e20-e308-4841-b597-766f34c6191c (parent: 1464dd81-838e-4e46-b8a9-7fc9c9f77c46) completed in 23.90s (llm: 23.72s, eval: 0.18s)
+16:57:09 [default_discovery_controller] Iteration 29: Program 1a6c9595-dbbe-4c81-bf09-c689cc575eab (parent: 40d0f1ce-9eae-422a-a396-d914e44b40ec) completed in 23.08s (llm: 23.05s, eval: 0.03s)
+16:57:26 [default_discovery_controller] Iteration 30: Program a93e73d5-95ec-4c9d-a11e-b334e49ea8db (parent: 27e894f9-83e6-4bcc-a7f5-7642e5eecdfb) completed in 16.40s (llm: 15.90s, eval: 0.50s)
+16:57:26 [runner] Checkpoint 30: best=combined_score=0.2744, n_instances=1.0000, n_failed=0.0000, n_timeout=0.0000
+16:57:52 [default_discovery_controller] Iteration 31: Program 2b4ab7bb-997b-4b55-a470-6644bc7afe70 (parent: 3ad5aa6b-da27-4470-84ac-ae1242eba730) completed in 25.94s (llm: 23.88s, eval: 2.06s)
+16:58:17 [default_discovery_controller] Iteration 32: Program f33104ff-64a6-4a47-981c-b724d3e80fbb (parent: 80e4bf3d-c801-487b-ab0a-f87c5be2154c) completed in 25.06s (llm: 24.82s, eval: 0.24s)
+16:59:02 [default_discovery_controller] Iteration 33: Program e5b5bdc5-45f0-435c-ba10-1abc7cf9b18f (parent: 2b4ab7bb-997b-4b55-a470-6644bc7afe70) completed in 28.55s (llm: 25.22s, eval: 3.33s)
+16:59:02 [default_discovery_controller] 🌟 New best solution found at iteration 33
+16:59:31 [default_discovery_controller] Iteration 34: Program 968f5715-ff83-42e9-a094-34cd6ff4aa84 (parent: a31f71b8-1733-431c-8a7a-9835e09cca45) completed in 28.28s (llm: 27.49s, eval: 0.78s)
+16:59:46 [default_discovery_controller] Iteration 35: Program 3b60c91b-ccf6-45c2-b0f9-4ab4b4de37b5 (parent: 968f5715-ff83-42e9-a094-34cd6ff4aa84) completed in 15.82s (llm: 15.37s, eval: 0.45s)
+17:00:11 [default_discovery_controller] Iteration 36: Program 30909ae5-8750-4a59-8799-8026c7b98318 (parent: e5b5bdc5-45f0-435c-ba10-1abc7cf9b18f) completed in 24.87s (llm: 23.56s, eval: 1.31s)
+17:00:35 [default_discovery_controller] Iteration 37: Program 3e19a86b-29b5-4797-8024-d5f88083ac8d (parent: 1464dd81-838e-4e46-b8a9-7fc9c9f77c46) completed in 23.85s (llm: 23.34s, eval: 0.50s)
+17:00:35 WARNING [llm] Error attempt 1/4: Error code: 400 - This model's maximum context length is 16384 tokens. However, your prompt contains at least 16385 input tokens, which exceeds this limit even without any output tokens. Please reduce the length of the input prompt. (parameter=input_tokens, value=16385), retrying...
+17:00:40 WARNING [llm] Error attempt 2/4: Error code: 400 - This model's maximum context length is 16384 tokens. However, your prompt contains at least 16385 input tokens, which exceeds this limit even without any output tokens. Please reduce the length of the input prompt. (parameter=input_tokens, value=16385), retrying...
+17:00:45 WARNING [llm] Error attempt 3/4: Error code: 400 - This model's maximum context length is 16384 tokens. However, your prompt contains at least 16385 input tokens, which exceeds this limit even without any output tokens. Please reduce the length of the input prompt. (parameter=input_tokens, value=16385), retrying...
+17:01:32 [default_discovery_controller] Iteration 38: Program 86a22743-b6c7-4409-a6b2-9d48ac0680a8 (parent: 968f5715-ff83-42e9-a094-34cd6ff4aa84) completed in 26.38s (llm: 26.15s, eval: 0.23s)
+17:01:55 [default_discovery_controller] Iteration 39: Program 011ce232-91e2-4c2b-b540-a9a481e617d0 (parent: 86a22743-b6c7-4409-a6b2-9d48ac0680a8) completed in 23.22s (llm: 22.13s, eval: 1.09s)
+17:02:14 [default_discovery_controller] Iteration 40: Program 2cb2e518-ce71-4431-8bdc-2a3df50bf109 (parent: a93e73d5-95ec-4c9d-a11e-b334e49ea8db) completed in 18.77s (llm: 18.51s, eval: 0.26s)
+17:02:14 [runner] Checkpoint 40: best=combined_score=0.2777, n_instances=1.0000, n_failed=0.0000, n_timeout=0.0000
+17:02:43 [default_discovery_controller] Iteration 41: Program 5e4a0550-cda6-4621-a476-12fbeca40635 (parent: 27e894f9-83e6-4bcc-a7f5-7642e5eecdfb) completed in 28.65s (llm: 28.38s, eval: 0.26s)
+17:03:07 [default_discovery_controller] Iteration 42: Program dc263c9c-342d-4d56-a901-70f966b9b128 (parent: 5e4a0550-cda6-4621-a476-12fbeca40635) completed in 24.41s (llm: 23.91s, eval: 0.50s)
+17:03:07 WARNING [llm] Error attempt 1/4: Error code: 400 - This model's maximum context length is 16384 tokens. However, your prompt contains at least 16385 input tokens, which exceeds this limit even without any output tokens. Please reduce the length of the input prompt. (parameter=input_tokens, value=16385), retrying...
+17:03:12 WARNING [llm] Error attempt 2/4: Error code: 400 - This model's maximum context length is 16384 tokens. However, your prompt contains at least 16385 input tokens, which exceeds this limit even without any output tokens. Please reduce the length of the input prompt. (parameter=input_tokens, value=16385), retrying...
+17:03:17 WARNING [llm] Error attempt 3/4: Error code: 400 - This model's maximum context length is 16384 tokens. However, your prompt contains at least 16385 input tokens, which exceeds this limit even without any output tokens. Please reduce the length of the input prompt. (parameter=input_tokens, value=16385), retrying...
+17:04:02 [default_discovery_controller] Iteration 43: Program 7a640c2e-73c4-4369-8e38-ce0cf60c7c4d (parent: dd04d64a-e7e9-4b65-a8f5-275dbdc34f01) completed in 24.70s (llm: 23.73s, eval: 0.97s)
+17:04:25 [default_discovery_controller] Iteration 44: Program b27d8dbe-5dcd-4a00-babb-4162e2e77fc5 (parent: 05dbdab0-154c-47f5-bb91-f1e938c0fc7f) completed in 22.99s (llm: 22.72s, eval: 0.27s)
+17:04:25 [default_discovery_controller] 🌟 New best solution found at iteration 44
+17:04:48 [default_discovery_controller] Iteration 45: Program 8548c615-9282-497a-94d7-8fad9885bfbf (parent: 5ea05df0-9890-4a8a-9bbe-fd0b65767878) completed in 22.99s (llm: 22.86s, eval: 0.13s)
+17:05:02 [default_discovery_controller] Iteration 46: Program 96377220-0292-4cb1-8c7c-c2c1ed45bbc5 (parent: 8548c615-9282-497a-94d7-8fad9885bfbf) completed in 14.07s (llm: 14.05s, eval: 0.02s)
+17:05:28 [default_discovery_controller] Iteration 47: Program f96ba756-fcc5-47a3-8b27-5e9094d23b02 (parent: b27d8dbe-5dcd-4a00-babb-4162e2e77fc5) completed in 25.41s (llm: 25.07s, eval: 0.34s)
+17:05:28 [default_discovery_controller] 🌟 New best solution found at iteration 47
+17:05:28 WARNING [llm] Error attempt 1/4: Error code: 400 - This model's maximum context length is 16384 tokens. However, your prompt contains at least 16385 input tokens, which exceeds this limit even without any output tokens. Please reduce the length of the input prompt. (parameter=input_tokens, value=16385), retrying...
+17:05:33 WARNING [llm] Error attempt 2/4: Error code: 400 - This model's maximum context length is 16384 tokens. However, your prompt contains at least 16385 input tokens, which exceeds this limit even without any output tokens. Please reduce the length of the input prompt. (parameter=input_tokens, value=16385), retrying...
+17:05:38 WARNING [llm] Error attempt 3/4: Error code: 400 - This model's maximum context length is 16384 tokens. However, your prompt contains at least 16385 input tokens, which exceeds this limit even without any output tokens. Please reduce the length of the input prompt. (parameter=input_tokens, value=16385), retrying...
+17:06:23 [default_discovery_controller] Iteration 48: Program 03b60d35-eb93-4448-b4b4-0ec8045ea10c (parent: dd04d64a-e7e9-4b65-a8f5-275dbdc34f01) completed in 22.83s (llm: 22.59s, eval: 0.24s)
+17:06:44 [default_discovery_controller] Iteration 49: Program fdf5d282-b619-4ac5-bdbf-075c1760a6ab (parent: a93e73d5-95ec-4c9d-a11e-b334e49ea8db) completed in 21.53s (llm: 21.06s, eval: 0.47s)
+17:06:44 [default_discovery_controller] 🌟 New best solution found at iteration 49
+17:07:13 [default_discovery_controller] Iteration 50: Program 50566f4e-0a03-465d-b36d-6131eb0900b7 (parent: 968f5715-ff83-42e9-a094-34cd6ff4aa84) completed in 28.58s (llm: 28.11s, eval: 0.47s)
+17:07:13 [runner] Checkpoint 50: best=combined_score=0.4562, n_instances=1.0000, n_failed=0.0000, n_timeout=0.0000
+17:07:13 [controller] [SOLUTION EVOLUTION] Evolution completed: evox
+17:07:13 [runner] Checkpoint 50: best=combined_score=0.4562, n_instances=1.0000, n_failed=0.0000, n_timeout=0.0000
+17:07:14 [runner] Test evaluation for best program: combined_score=0.4562, n_instances=1.0000, n_failed=0.0000, n_timeout=0.0000
+17:07:14 [runner] Discovery completed. Best: combined_score=0.4562, n_instances=1.0000, n_failed=0.0000, n_timeout=0.0000, test_combined_score=0.4562, test_n_instances=1.0000, test_n_failed=0.0000, test_n_timeout=0.0000

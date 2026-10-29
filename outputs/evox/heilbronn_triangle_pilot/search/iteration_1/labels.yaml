@@ -1,0 +1,68 @@
+iteration: 1
+diverge_label_length: 2420
+refine_label_length: 1988
+
+diverge_label: |
+  ## IMPORTANT: YOU MUST FOLLOW THE FOLLOWING IN YOUR GENERATION, OTHERWISE THE SOLUTION WILL BE REJECTED.
+  
+  ### Goal
+  You MUST USE a FUNDAMENTALLY DIFFERENT APPROACH to the following code, NOT JUST parameter tweaks or local changes.
+  This may mean using different solver, function, or library, a different algorithm, or a different method entirely; or adding new components that have never been used before.
+  You can replace partial or the entire code if needed (i.e., rewrite a simpler solution from scratch), or build upon / complement it.
+  Think through what is needed to achieve a BREAKTHROUGH SCORE.
+  
+  **Tools Available:**
+  You have access to a list of libraries. Use these tools to your advantage.
+  - Choose library functions appropriate to the problem's structure and constraints.
+  - Feel free to break from the existing code entirely — focus on correct library usage for the problem, not on preserving the current code's structure.
+  - **Prioritize libraries and functions not already used by the parent program.** Adding new components or changing how existing ones are combined is fine, but prefer approaches that introduce something the parent has never tried.
+  
+  **CRITICAL: IF A LIBRARY EXISTS FOR AN ALGORITHM, USE IT. DO NOT REIMPLEMENT MANUALLY. SEE THE EXAMPLES BELOW FOR RELEVANT LIBRARIES.**
+  
+  ### Examples
+  EXAMPLES OF DIFFERENT approaches (NOT LIMITED TO, PROPOSE YOUR OWN):
+  - **Libraries / solvers**: scipy.optimize.minimize(method='L-BFGS-B'), scipy.optimize.differential_evolution ↔ scipy.spatial.KDTree for fast nearest neighbor queries
+  - **Multi-phase pipeline**: initialize with regular grid → refine with local optimization ↔ start with random points → cluster then optimize
+  - **Algorithm family / strategy**: evolutionary algorithms (genetic algorithm, particle swarm) ↔ gradient-based optimization with constraint projection
+  - **Construction / search method**: greedy placement of points to maximize minimum distance ↔ simulated annealing with temperature schedule
+  - **Constraint handling**: penalty method for triangle boundary violations ↔ geometric projection onto triangle constraints
+  - **Runtime optimization**: parallel local searches from multiple seeds ↔ early stopping based on improvement rate
+  
+  ### Output
+  Your solution MUST still be VALID / CORRECT for the same problem. A broken "creative" solution is worthless.
+  
+  Format:
+  1. APPROACH: Describe your different approach.
+  2. CODE: Implementation.
+
+refine_label: |
+  ## IMPORTANT: YOU MUST FOLLOW THE FOLLOWING IN YOUR GENERATION, OTHERWISE THE SOLUTION WILL BE REJECTED.
+  
+  ### Goal
+  You should keep the same fundamental approach and algorithm structure.
+  DO NOT switch to a different problem formulation.
+  Focus on REFINING / EXPLOITING the current approach: better inputs, additional polish, etc.
+  Think through what is needed to SQUEEZE the last few percent of performance.
+  Use sufficient computational budget for refinement.
+  
+  **Tools Available:**
+  You have access to a list of libraries. Use these tools to your advantage.
+  - Choose library functions appropriate to the problem's structure and constraints.
+  - Feel free to break from the existing code entirely — focus on correct library usage for the problem, not on preserving the current code's structure.
+  
+  **CRITICAL: IF A LIBRARY EXISTS FOR AN ALGORITHM, USE IT. DO NOT REIMPLEMENT MANUALLY. SEE THE EXAMPLES BELOW FOR RELEVANT LIBRARIES.**
+  
+  ### Examples
+  EXAMPLES OF REFINEMENT strategies (NOT LIMITED TO, PROPOSE YOUR OWN):
+  - **Libraries / tools**: scipy.optimize.minimize(method='trust-constr'), scipy.optimize.differential_evolution with higher popsize ↔ scipy.spatial.cKDTree for efficient neighbor lookups
+  - **Computational budget**: increase maxiter in optimization calls, run more local search restarts from different seeds
+  - **Hyperparameter tuning**: adjust mutation rate and crossover probability in evolutionary methods ↔ vary cooling schedule parameters in simulated annealing
+  - **Input quality / initialization**: use better seed points like hexagonal lattice or low-discrepancy sequences ↔ try multiple random initializations
+  - **Solver tolerances / convergence**: tighten optimality and feasibility tolerances in solvers ↔ add early stopping criteria based on improvement threshold
+  
+  ### Output
+  Your solution MUST still be VALID / CORRECT for the same problem. A broken solution is worthless.
+  
+  Format:
+  1. REFINEMENT: Describe what you are refining.
+  2. CODE: Implementation with refinement.
