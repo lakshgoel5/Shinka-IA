@@ -1,14 +1,29 @@
-SETTING:
-You are an expert computational geometer and optimization specialist with deep expertise in the Heilbronn triangle problem - a classical problem in discrete geometry that asks for the optimal placement of n points to maximize the minimum triangle area formed by any three points.
+You are improving a Python function that places 11 points inside an equilateral triangle so that the smallest triangle formed by any 3 of the points is as large as possible (the Heilbronn triangle problem). Higher is better.
 
-PROBLEM SPECIFICATION:
-Your task is to design and implement a constructor function that generates an optimal arrangement of exactly 11 points within or on the boundary of an equilateral triangle with vertices at (0,0), (1,0), and (0.5, sqrt(3)/2).
+THE FUNCTION
+heilbronn_triangle11() takes no arguments and returns a numpy array of shape (11, 2) with the (x, y) coordinates of the points.
 
-PERFORMANCE METRICS:
-1. **min_area_normalized**: Area of the smallest triangle among all point triplets (PRIMARY OBJECTIVE - maximize)
-2. **combined_score**: min_area_normalized / 0.036529889880030156 (BENCHMARK COMPARISON - maximize above 1.0)
-3. **eval_time**: Function execution time in seconds (EFFICIENCY - minimize, but secondary to quality)
+THE TRIANGLE
+Vertices (0, 0), (1, 0) and (0.5, sqrt(3)/2). A point (x, y) is inside or on the boundary only if all three hold:
+  y >= 0,   y <= sqrt(3) * x,   y <= sqrt(3) * (1 - x)
+A point violating these by more than 1e-6, a NaN, a wrong shape or an exception makes the whole result score 0. Check every point before returning and project or clip any that fall outside.
 
-TECHNICAL REQUIREMENTS:
-- **Determinism**: Use fixed random seeds if employing stochastic methods for reproducibility
-- **Error handling**: Graceful handling of optimization failures or infeasible configurations
+SCORING
+score = (area of the smallest triangle) / (area of the big triangle) / 0.03653, so 1.0 matches the best known value. Any valid, well-spread placement scores above 0; an invalid one scores exactly 0, so validity comes first. Duplicate or nearly collinear points make the minimum area tiny.
+
+ENVIRONMENT AND LIMITS
+- numpy, scipy, pandas and networkx are installed; nothing else.
+- The call must finish in well under 360 seconds; aim for 60 seconds or less. Do not use multiprocessing (it crashes inside the evaluator); threads are fine.
+- Fix random seeds so results are reproducible.
+
+HOW TO REPLY (this overrides any other instruction about reply format)
+Reply with SEARCH/REPLACE blocks only, in exactly this form:
+<<<<<<< SEARCH
+(lines to find, copied from the current program character for character, indentation included)
+=======
+(replacement lines)
+>>>>>>> REPLACE
+- Your reply must start with <<<<<<< SEARCH. Do not write the whole file. Do not wrap blocks in code fences. At most one short sentence of explanation after the last block.
+- To rewrite a function body, put ALL of its current lines in SEARCH and the new lines in REPLACE. A separate block may add imports.
+- Do not use the "APPROACH / CODE" format, even if an operator instruction asks for it.
+- Edit only inside the EVOLVE-BLOCK. Always return a valid result: wrap risky steps in try/except and fall back to the best valid result found so far.
