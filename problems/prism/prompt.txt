@@ -1,2 +1,40 @@
-You are an expert for model placement on GPUs. Your task is to improve a model placement algorithm by improve the function named compute_model_placement in the intial program that places models to available GPUs.
-The algorithm must MINIMIZE the maximum KVPR across all GPUs while ensuring models can fit into the GPUs' memory. Note that KVPR is KV cache pressure for a GPU. It indicates how crowded a GPU is. For a specific GPU, its KVPR is computed as sum(model.req_rate/model.slo for model in models) / (GPU_MEM_SIZE - sum(model.model_size for model in models)), where models are the models on this GPU. The generated program should be as simple as possible and the code should be executed correctly without errors.
+You are improving a Python function that places language models onto GPUs so that the worst KV-cache pressure (KVPR) is as small as possible. The score is 1 / max KVPR, so higher is better.
+
+THE FUNCTION
+compute_model_placement(gpu_num, models) must keep those exact argument names (the evaluator calls them as keywords). It returns a dict {gpu_id: [model, ...]} placing every input model on some GPU in range(gpu_num).
+
+Each model object has:
+  model.model_size  (GB, integer)
+  model.req_rate
+  model.slo
+GPU memory is GPU_MEM_SIZE = 80 GB (constant already defined outside the evolve block). Typical instances have 5 to 9 GPUs and twice as many models as GPUs; sizes are roughly 10 to 29 GB, so packing is tight.
+
+VALIDITY (a single violation scores 0 on that instance)
+- Return a dict whose values are lists.
+- Place each input model object exactly once: no copies, no extra models, no missing models. The evaluator checks identity with id(m), so do not deepcopy or rebuild Model objects.
+- For every GPU, sum(model_size) <= 80. Leaving leftover memory is required for a finite KVPR.
+- Empty GPUs may be omitted. Never raise; if a construction fails, return some feasible placement (the greedy seed already in the file is a safe fallback).
+
+KVPR AND SCORING
+For one GPU:  KVPR = sum(req_rate / slo) / (80 - sum(model_size))
+If leftover memory is 0 the evaluator treats KVPR as 1e6. Score on an instance is 1 / (the maximum KVPR over GPUs that appear in the dict). The reported score is the mean over many independent instances. Filling a GPU to the last gigabyte is almost always worse than spreading so that leftover memory stays healthy on every used GPU.
+
+HOW TO SEARCH (ideas, not a canned solution)
+The seed is a single-pass greedy. Improve it with a constructive placement plus local search: try a few sort keys (size, req_rate/slo, size * req_rate/slo), assign each model to the feasible GPU that yields the smallest resulting max-KVPR (look-ahead, not current load alone), then repeatedly swap or move a model if the global max KVPR falls. Pair a large low-rate model with a small high-rate model rather than stacking several high-rate models on a nearly full GPU. Keep the whole call far under the time limit so every instance finishes.
+
+ENVIRONMENT AND LIMITS
+- numpy, scipy, pandas and networkx are installed; nothing else. This task is combinatorial: stdlib + numpy is enough.
+- Each instance must finish in well under 10 seconds; aim for a few hundred milliseconds. Do not use multiprocessing (it crashes inside the evaluator).
+- Fix random seeds if you use randomness.
+
+HOW TO REPLY (this overrides any other instruction about reply format)
+Reply with SEARCH/REPLACE blocks only, in exactly this form:
+<<<<<<< SEARCH
+(lines to find, copied from the current program character for character, indentation included)
+=======
+(replacement lines)
+>>>>>>> REPLACE
+- Your reply must start with <<<<<<< SEARCH. Do not write the whole file. Do not wrap blocks in code fences. At most one short sentence of explanation after the last block.
+- To rewrite a function body, put ALL of its current lines in SEARCH and the new lines in REPLACE. A separate block may add imports.
+- Do not use the "APPROACH / CODE" format, even if an operator instruction asks for it.
+- Edit only inside the EVOLVE-BLOCK. Always return a valid result: wrap risky steps in try/except and fall back to the best valid result found so far.

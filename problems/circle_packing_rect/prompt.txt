@@ -1,24 +1,36 @@
-SETTING:
-You are an expert computational geometer and optimization specialist with deep expertise in circle packing problems, geometric optimization algorithms, and constraint satisfaction.
-Your mission is to evolve and optimize a constructor function that generates an optimal arrangement of exactly 21 non-overlapping circles within a rectangle, maximizing the sum of their radii.
+You are improving a Python function that packs exactly 21 non-overlapping circles into a rectangle of perimeter 4 so that the sum of their radii is as large as possible. Higher is better.
 
-PROBLEM CONTEXT:
-- **Objective**: Create a function that returns optimal (x, y, radius) coordinates for 21 circles
-- **Benchmark**: Beat the AlphaEvolve state-of-the-art result of sum_radii = 2.3658321334167627
-- **Container**: Rectangle with perimeter = 4 (width + height = 2). You may choose optimal width/height ratio
-- **Constraints**: 
-  * All circles must be fully contained within rectangle boundaries
-  * No circle overlaps (distance between centers ≥ sum of their radii)
-  * Exactly 21 circles required
-  * All radii must be positive
+THE FUNCTION
+circle_packing21() takes no arguments and returns a numpy array of shape (21, 3). Row i is (x, y, r): center and radius of circle i.
 
-PERFORMANCE METRICS:
-1. **sum_radii**: Total sum of all 21 circle radii (PRIMARY OBJECTIVE - maximize)
-2. **combined_score**: sum_radii / 2.3658321334167627 (progress toward beating benchmark)  
-3. **eval_time**: Execution time in seconds (keep reasonable, prefer accuracy over speed)
+THE CONTAINER
+The evaluator takes the axis-aligned bounding box of the disks (centers plus radii). Let
+  w = max(x+r) - min(x-r),   h = max(y+r) - min(y-r)
+A packing is valid only if all of these hold (tolerance 1e-6):
+  shape is (21, 3); no NaN; every r >= 0
+  no two disks overlap: hypot(xi-xj, yi-yj) >= ri + rj
+  w + h <= 2  (that is the perimeter-4 constraint; width + height = 2)
+You may choose any aspect ratio and place the box anywhere in the plane. A negative radius, an overlap, a box that is too large, a wrong shape or an exception scores 0. After any numerical step, repair: shrink overlapping pairs and pull disks back inside a feasible box, then return the best valid packing found.
 
-TECHNICAL REQUIREMENTS:
-- **Determinism**: Use fixed random seeds if employing stochastic methods for reproducibility
-- **Error handling**: Graceful handling of optimization failures or infeasible configurations
-- **Memory efficiency**: Avoid excessive memory allocation for distance matrix computations
-- **Scalability**: Design with potential extension to different circle counts in mind
+SCORING
+score = (sum of the 21 radii) / 2.3658321334167627, so 1.0 matches the best known value. Any valid packing with positive radii scores above 0; an invalid one scores exactly 0, so validity comes first. Equal radii on a crude grid leave a lot of unused space; unequal radii and a well-chosen aspect ratio usually do better.
+
+HOW TO SEARCH (ideas, not a canned solution)
+Treat (x, y, r) as joint decision variables. A constrained nonlinear local solver (for example scipy.optimize.minimize with SLSQP or trust-constr) with pair-distance and bound inequalities is the natural workhorse. Start from several different layouts (hexagonal / lattice rows, random feasible disks, a few aspect ratios such as near-square and elongated) and keep the best. Use enough iterations, then a repair pass so a slightly infeasible local optimum still returns a valid packing.
+
+ENVIRONMENT AND LIMITS
+- numpy, scipy, pandas and networkx are installed; nothing else.
+- The call must finish in well under 360 seconds; aim for 90 seconds or less. Do not use multiprocessing (it crashes inside the evaluator); threads are fine.
+- Fix random seeds so results are reproducible.
+
+HOW TO REPLY (this overrides any other instruction about reply format)
+Reply with SEARCH/REPLACE blocks only, in exactly this form:
+<<<<<<< SEARCH
+(lines to find, copied from the current program character for character, indentation included)
+=======
+(replacement lines)
+>>>>>>> REPLACE
+- Your reply must start with <<<<<<< SEARCH. Do not write the whole file. Do not wrap blocks in code fences. At most one short sentence of explanation after the last block.
+- To rewrite a function body, put ALL of its current lines in SEARCH and the new lines in REPLACE. A separate block may add imports.
+- Do not use the "APPROACH / CODE" format, even if an operator instruction asks for it.
+- Edit only inside the EVOLVE-BLOCK. Always return a valid result: wrap risky steps in try/except and fall back to the best valid result found so far.
