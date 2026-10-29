@@ -44,10 +44,27 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Directory for SkyDiscover output",
     )
+    parser.add_argument(
+        "--checkpoint",
+        type=Path,
+        default=None,
+        help=(
+            "Resume from this checkpoint directory (e.g. "
+            "<output>/checkpoints/checkpoint_250). Reloads the scored solution "
+            "population and continues the iteration counter; the EvoX "
+            "search-strategy state (any LLM-evolved sampling strategy, "
+            "stagnation counter) is NOT restored and restarts from the stock "
+            "strategy. --iterations counts iterations from the resume point, "
+            "not an absolute target: to reach iteration 500 after resuming "
+            "from checkpoint_250, pass --iterations 250."
+        ),
+    )
     return parser.parse_args()
 
 
-async def run(problem: str, iterations: int | None, output: Path | None) -> int:
+async def run(
+    problem: str, iterations: int | None, output: Path | None, checkpoint: Path | None
+) -> int:
     problem_dir = PROBLEMS_ROOT / problem
     config = load_config(problem_dir / "config.yaml")
 
@@ -62,7 +79,15 @@ async def run(problem: str, iterations: int | None, output: Path | None) -> int:
         config=config,
         output_dir=str(output) if output is not None else None,
     )
-    best = await runner.run(iterations=iterations)
+    if checkpoint is not None:
+        if not checkpoint.exists():
+            print(f"Checkpoint directory not found: {checkpoint}")
+            return 1
+        print(f"Resuming from checkpoint: {checkpoint}")
+    best = await runner.run(
+        iterations=iterations,
+        checkpoint_path=str(checkpoint) if checkpoint is not None else None,
+    )
 
     if best is None:
         print("Discovery complete: no valid program was produced.")
@@ -76,7 +101,7 @@ async def run(problem: str, iterations: int | None, output: Path | None) -> int:
 
 def main() -> int:
     args = parse_args()
-    return asyncio.run(run(args.problem, args.iterations, args.output))
+    return asyncio.run(run(args.problem, args.iterations, args.output, args.checkpoint))
 
 
 if __name__ == "__main__":
