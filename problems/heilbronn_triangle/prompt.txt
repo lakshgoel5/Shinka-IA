@@ -8,6 +8,8 @@ Vertices (0, 0), (1, 0) and (0.5, sqrt(3)/2). A point (x, y) is inside or on the
   y >= 0,   y <= sqrt(3) * x,   y <= sqrt(3) * (1 - x)
 A point violating these by more than 1e-6, a NaN, a wrong shape or an exception makes the whole result score 0. Check every point before returning and project or clip any that fall outside.
 
+Only numpy is imported (as `np`); there is no bare `sqrt`, `pi`, etc. in scope. Always write `np.sqrt(3)` etc., not `sqrt(3)`, unless you add your own `import math`. Whenever you perturb, mutate, or move a point (e.g. local search, annealing, restarts), re-run the exact same inside-triangle check on that point immediately and project/clip it before it ever reaches an area computation or the returned array — a single point that drifts outside by more than 1e-6 after a perturbation makes the whole result score 0, independent of how good the other 10 points are.
+
 SCORING
 score = (area of the smallest triangle) / (area of the big triangle) / 0.03653, so 1.0 matches the best known value. Any valid, well-spread placement scores above 0; an invalid one scores exactly 0, so validity comes first. Duplicate or nearly collinear points make the minimum area tiny.
 
@@ -25,5 +27,6 @@ Reply with SEARCH/REPLACE blocks only, in exactly this form:
 >>>>>>> REPLACE
 - Your reply must start with <<<<<<< SEARCH. Do not write the whole file. Do not wrap blocks in code fences. At most one short sentence of explanation after the last block.
 - To rewrite a function body, put ALL of its current lines in SEARCH and the new lines in REPLACE. A separate block may add imports.
+- Every name your REPLACE text calls (function, variable, import) must already exist in the current program or be defined by one of your own REPLACE blocks, applied before the block that calls it. Never call a helper you intend to add but then omit, and never leave a call to a name you are removing elsewhere. Before answering, mentally apply all your blocks to the current program and check that the result has no undefined name.
 - Do not use the "APPROACH / CODE" format, even if an operator instruction asks for it.
 - Edit only inside the EVOLVE-BLOCK. Always return a valid result: wrap risky steps in try/except and fall back to the best valid result found so far.
