@@ -1,0 +1,68 @@
+#!/bin/bash
+#PBS -N ahd
+#PBS -P col870.cs5231103.course
+#PBS -q standard
+#PBS -l select=1:ncpus=24:ngpus=1
+#PBS -j oe
+#
+# Self-contained job: starts its OWN vLLM on its own GPU, runs several (task, arm) searches concurrently against it,
+# then picks each run's submission on the validation split. No dependency on any other job, so submit everything at once.
+#   qsub -N ahd_cloud -o ~/ahd/logs/ahd_cloud_s0.out -l walltime=06:00:00 \
+#        -v RUNS="cloudcast:stock cloudcast:valid cloudcast:valid_stag",TAG=s0 jobs/vijay/gpu_job.pbs
+# -v: RUNS (space separated task:arm), TAG (suffix of output dir), ITERS (default 500), LIMIT_H (per-run wall-clock hours;
+#     default 5 for prism/cloudcast/signal_processing, 10 otherwise), GEN_CFG=vllm (ignore model repo sampling defaults).
+set -uo pipefail
+: "${RUNS:?-v RUNS=\"task:arm task:arm\"}"
+source /home/cse/dual/cs5231103/ahd/COL870_Research/jobs/vijay/common.sh
+TAG="${TAG:-s0}"; ITERS="${ITERS:-500}"
+mkdir -p "$LOGS"
+[ -n "$VLLM_VENV" ] || { echo "no vLLM env found under $AHD/envs:"; ls "$AHD/envs"; exit 1; }
+[ -n "$MODEL" ]     || { echo "no model dir found under $AHD/models:"; ls -R "$AHD/models" | head; exit 1; }
+echo "=== $PBS_JOBID on $(hostname) $(date)  RUNS=$RUNS TAG=$TAG  VLLM_VENV=$VLLM_VENV  MODEL=$MODEL"
+
+# ---- vLLM on a job-specific port (several jobs can share a node) ----
+PORT=$((20000 + $(echo "${PBS_JOBID%%.*}" | tr -dc 0-9) % 20000))
+(
+  source "$VLLM_VENV/bin/activate"
+  export HF_HUB_OFFLINE=1 PYTHONUNBUFFERED=1 TOKENIZERS_PARALLELISM=false
+  export VLLM_USE_FLASHINFER_SAMPLER=0 TORCHINDUCTOR_COMPILE_THREADS=1 VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
+  unset http_proxy https_proxy ftp_proxy HTTP_PROXY HTTPS_PROXY
+  EXTRA=""; [ "${GEN_CFG:-}" = "vllm" ] && EXTRA="--generation-config vllm"
+  exec vllm serve "$MODEL" --served-model-name qwen3-coder-30b-a3b --dtype bfloat16 --max-model-len 16384 \
+    --tensor-parallel-size 1 --gpu-memory-utilization 0.92 --enable-prefix-caching \
+    --kernel_config.enable_jit_warmup=False --host 127.0.0.1 --port "$PORT" $EXTRA
+) > "$LOGS/vllm_${PBS_JOBID%%.*}.log" 2>&1 &
+VPID=$!
+trap 'kill $VPID 2>/dev/null' EXIT
+API_BASE="http://127.0.0.1:$PORT/v1"
+for i in $(seq 1 240); do
+  curl -sf "$API_BASE/models" >/dev/null && break
+  kill -0 $VPID 2>/dev/null || { tail -60 "$LOGS/vllm_${PBS_JOBID%%.*}.log"; exit 1; }
+  sleep 10
+done
+curl -sf "$API_BASE/models" >/dev/null || { tail -60 "$LOGS/vllm_${PBS_JOBID%%.*}.log"; exit 1; }
+echo "vLLM ready at $API_BASE $(date)"
+
+# ---- searches ----
+PY="$SKYD_ENV/bin/python"
+"$PY" -c "import yaml, numpy, scipy, pandas, networkx, openai" || { echo "run jobs/vijay/setup_env.sh on the login node first"; exit 1; }
+export PYTHONUNBUFFERED=1 EVAL_PARALLEL=4 AHD_TOKENIZER="$MODEL/tokenizer.json"
+unset http_proxy https_proxy ftp_proxy HTTP_PROXY HTTPS_PROXY
+cd "$ROOT"
+PIDS=()
+for R in $RUNS; do
+  P="${R%%:*}"; A="${R##*:}"
+  case "$P" in prism|cloudcast|signal_processing) DEF_H=5 ;; *) DEF_H=10 ;; esac
+  H="${LIMIT_H:-$DEF_H}"
+  OUT="$ROOT/outputs/${P}_${A}_${TAG}"
+  echo "start $P/$A limit=${H}h out=$OUT"
+  # SIGINT lets SkyDiscover finish and checkpoint cleanly at the wall-clock limit.
+  ( timeout --signal=INT "${H}h" "$PY" run_skydiscover.py "$P" --arm "$A" --iterations "$ITERS" \
+      --output "$OUT" --api-base "$API_BASE" > "$LOGS/run_${P}_${A}_${TAG}.log" 2>&1
+    echo "finished $P/$A rc=$? $(date)"
+    "$PY" ahd/select_on_val.py --run "$OUT" --problem "problems/$P" --top-k 20 --out "$OUT/val_selected.py" \
+      > "$LOGS/select_${P}_${A}_${TAG}.log" 2>&1 ) &
+  PIDS+=($!)
+done
+wait "${PIDS[@]}"
+echo "=== all runs done $(date)"
