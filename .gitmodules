@@ -4,3 +4,6 @@
 [submodule "papers/P8_SkyDiscover"]
 	path = papers/P8_SkyDiscover
 	url = https://github.com/skydiscover-ai/skydiscover.git
+[submodule "papers/ShinkaEvolve"]
+	path = papers/ShinkaEvolve
+	url = https://github.com/SakanaAI/ShinkaEvolve
