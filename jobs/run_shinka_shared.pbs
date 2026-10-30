@@ -5,7 +5,7 @@
 #PBS -l select=1:ncpus=16
 #PBS -l walltime=10:00:00
 #PBS -j oe
-#PBS -o /home/cse/btech/cs1230848/Sem7/COL870/project/jobs/logs/shinka_shared.out
+#PBS -o /home/cse/btech/cs1230848/Sem7/COL870/project/COL870_Research/jobs/logs/shinka/shared.out
 #
 # ShinkaEvolve counterpart of run_evox_shared.pbs: CPU-only loop talking to the shared
 # vLLM server started by jobs/serve_shared_vllm.pbs.
@@ -23,7 +23,7 @@ set -euo pipefail
 PROJ="/home/cse/btech/cs1230848/Sem7/COL870/project"
 ROOT="$PROJ/COL870_Research"
 PY="$ROOT/.venv/bin/python"
-LOG="$PROJ/jobs/logs"
+LOG="$ROOT/jobs/logs/shinka"
 ENDPOINT_FILE="$PROJ/jobs/vllm_endpoint.txt"
 OUT="${OUTPUT:-$ROOT/outputs/shinka/${PROBLEM}_baseline}"
 cd "$ROOT"
