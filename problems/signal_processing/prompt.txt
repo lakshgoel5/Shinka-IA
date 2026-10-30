@@ -29,6 +29,11 @@ ENVIRONMENT AND LIMITS
 - Each signal must finish in well under 10 seconds; aim for well under 1 second. Do not use multiprocessing (it crashes inside the evaluator).
 - Fix random seeds if you use randomness.
 
+WHEN PROGRESS STALLS (read this before every edit)
+- You are overconfident about what you know. If your reasoning says an approach is already optimal or cannot be improved, but the scores shown do not move, your reasoning is wrong, not the evaluator. Trust the measured scores over your own expectation.
+- Look at the programs and scores shown above. If they are all equal to each other (or all 0), or earlier attempts at the same idea gave no gain, treat that idea as failed. Renaming, refactoring, tuning constants, adding checks or doing the same computation more efficiently does not change the score. Do not submit another variation of it.
+- Instead make a drastically different change: a different algorithm family, a different way of modelling the problem, or drop an assumption you have been treating as fixed. A bold attempt that fails costs one evaluation; repeating a failed idea costs the same and teaches nothing.
+
 HOW TO REPLY (this overrides any other instruction about reply format)
 Reply with SEARCH/REPLACE blocks only, in exactly this form:
 <<<<<<< SEARCH
