@@ -150,6 +150,16 @@ python run_skydiscover.py <task> \
 qsub -v PROBLEM=<task>,CHECKPOINT=outputs/evox/<task>_baseline/checkpoints/checkpoint_N,ITERS=$((500-N)),OUTPUT=outputs/evox/<task>_baseline jobs/run_evox_shared.pbs
 ```
 
+ShinkaEvolve (same prompt, seed, evaluator, generator, 500-evaluation budget; shared settings in `shinka_config.yaml`, evaluator bridge `shinka_eval.py`). `shinka/` is vendored in the repo root (copied from `papers/ShinkaEvolve`, like `skydiscover/`); install deps once with `pip install -r requirements.txt`, then run. Seed is generation 0 and free; failed proposals count toward the 500. `--iterations` is the total, so resuming is the same command again. Output goes to `outputs/shinka/<task>_baseline`, and `best/best_program.py` is written on exit, so the val command below works unchanged.
+
+```
+.venv/bin/python -m pip install -r requirements.txt
+qsub -v PROBLEM=cloudcast -l walltime=06:00:00 jobs/run_shinka_shared.pbs
+python run_shinka.py <task> --export-best-only --output outputs/shinka/<task>_baseline   # killed run
+```
+
+Shinka deviations from EvoX, apply to all tasks: no embedding or novelty filter and no meta-recommendations (they need a second model); 4 concurrent proposals/evaluations (EvoX is sequential), so parents can be slightly stale; patch types diff/full/cross 0.6/0.3/0.1; 2 islands; `top_p=0.95` injected by monkeypatch.
+
 Parse a finished run. Score the saved train-best on val (`combined_score` in the JSON). `best/best_program_info.json` is the train score. Heilbronn and circle packing have one instance, so val matches train.
 
 ```
