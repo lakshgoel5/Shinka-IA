@@ -1,0 +1,48 @@
+CHANGES AND EARLY RESULTS (branch vijay/ahd-flags)
+Date: 2026-10-30. Status: runs are not finished. All numbers are early.
+
+1. BASELINE (Laksh, stock EvoX, 29 Oct)
+- Cloudcast: score stays at the seed value 0.00526.
+- Circle packing: every program scores 0.
+- Heilbronn: best 0.44. 68 percent of programs score 0.
+- Prism: 24.29. Signal: 0.68 (330 iterations).
+
+2. CHANGES AND THEIR CAUSES
+
+2.1 Prompts (problems/*/prompt.txt)
+- Cloudcast. Cause: the old prompt told the model to "stripe" partitions over different paths. This does not lower the cost. Only the set of used edges sets the cost. We replaced the text with the true cost rules.
+- Circle packing and Heilbronn. Cause: solver output is often slightly invalid, and one small error gives score 0. We added a required repair step at the end of the function. We also added a 60 second time limit.
+- All tasks. Cause: the model kept the same idea and called it "optimal". We added a "when progress stalls" block. It says: trust the scores, treat a flat idea as failed, and make a very different change.
+
+2.2 Search code (ahd/, run with --arm)
+- Valid-only parents. Cause: the standard strategy picks parents at random, and many have score 0.
+- Bootstrap note. Cause: when no program scores above 0, the model gets a note to write a safe valid solution.
+- Undefined-name screen. Cause: several tasks showed NameError from missing helper names or a bare "sqrt".
+- Scale-free stagnation (arm valid_stag). Cause: the standard rule uses a fixed 0.01 threshold. Cloudcast scores are about 0.005, so the rule never sees progress.
+- Token budget and raw-response logging. Cause: the signal prompt can exceed the context limit, and failures need a record.
+- Final choice on the validation split (ahd/select_on_val.py). Cause: the assignment requires it.
+- Arms: stock (no change), safe, valid, valid_nometa (no strategy evolution), valid_stag.
+
+2.3 Jobs (jobs/vijay/)
+- One GPU job per task. Each job starts its own vLLM and runs three arms at the same time.
+- Cause: the queue is long, so the jobs must not wait for each other.
+
+3. EARLY RESULTS (best score, 30 to 250 iterations, 2 seeds per arm)
+- Circle packing: stock 0.94 and 0.95. Best of all arms 0.9993. (Baseline 0.)
+- Heilbronn: 0.20 to 0.65. (Baseline 0.44.)
+- Prism: 25.4 to 26.15. The proven maximum on the train set is 26.18. (Baseline 24.29.)
+- Signal: 0.54 to 0.66 at 120 to 170 iterations. (Baseline 0.68 at 330.)
+- Cloudcast: nothing above 0.00526 in about 1,300 programs.
+
+4. WHAT THE RESULTS SHOW
+- The prompt changes caused the big gains (circle, Heilbronn, prism).
+- The stock arm uses the new prompts and also gets these gains.
+- No search arm is clearly better than stock. The difference between seeds is larger than the difference between arms.
+- The valid_stag arm looks weaker on signal. This may be noise.
+- The arms stopped at different iteration counts. Compare them at equal iteration counts later.
+
+5. OPEN POINTS
+- Cloudcast with the "stall" prompt: jobs cloud_p2 and cloud_p3 are running.
+- If cloudcast stays flat, the next step is a prompt hint for a shared-tree method. A program of this type scores 0.0088 to 0.0091 on train (seed 0.00526). Ask the TA first if hints are allowed.
+- Questions for the TA: do failed attempts count in the 500 evaluations? Are prompt hints allowed? Are changes to the search code allowed?
+- Each result is one or two seeds. Do not claim a difference between arms from this data.
