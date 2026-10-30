@@ -100,8 +100,17 @@ def _custom_headers(raw_headers: str | None) -> dict[str, str]:
     return headers
 
 
+def _drop_unsupported_openai_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Older openai SDKs lack admin_api_key / webhook_secret; drop what they reject."""
+    try:
+        params = inspect.signature(openai.AsyncOpenAI.__init__).parameters
+    except (TypeError, ValueError):
+        return kwargs
+    return {k: v for k, v in kwargs.items() if k in params}
+
+
 def _openai_constructor_kwargs(api_key: str, base_url: str) -> dict[str, Any]:
-    return {
+    return _drop_unsupported_openai_kwargs({
         "api_key": api_key,
         "admin_api_key": os.getenv("OPENAI_ADMIN_KEY") or "",
         "organization": os.getenv("OPENAI_ORG_ID") or "",
@@ -111,7 +120,7 @@ def _openai_constructor_kwargs(api_key: str, base_url: str) -> dict[str, Any]:
         "default_headers": _custom_headers(os.getenv("OPENAI_CUSTOM_HEADERS")),
         "timeout": TIMEOUT,
         "max_retries": OPENAI_MAX_RETRIES,
-    }
+    })
 
 
 def _identity_digest(spec: _ClientSpec) -> str:
@@ -225,7 +234,9 @@ def _constructor_configuration(
         kwargs = _openai_constructor_kwargs(
             api_key or "", os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1"
         )
-        kwargs["admin_api_key"] = admin_key or ""
+        kwargs = _drop_unsupported_openai_kwargs(
+            {**kwargs, "admin_api_key": admin_key or ""}
+        )
         return kwargs, True
 
     if provider == "azure_openai":

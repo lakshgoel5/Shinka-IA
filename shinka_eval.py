@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bridge between ShinkaEvolve's evaluator protocol and shinka_problems/<task>/evaluator.py.
+"""Bridge between ShinkaEvolve's evaluator protocol and problems/<task>/evaluator.py.
 
 ShinkaEvolve launches   python shinka_eval.py --problem <task> --program_path P --results_dir D
 and reads D/metrics.json + D/correct.json. This script runs the repository's own
@@ -19,7 +19,7 @@ import traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-PROBLEMS_ROOT = ROOT / "shinka_problems"
+PROBLEMS_ROOT = ROOT / "problems"
 
 
 def _load_evaluator(problem: str):
