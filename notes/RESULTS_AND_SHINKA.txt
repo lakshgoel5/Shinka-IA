@@ -1,0 +1,123 @@
+RESULTS OF THE FIRST FULL RUNS, AND COMPARISON WITH SHINKAEVOLVE
+Branch: vijay/ahd-flags        Date: 2026-10-30
+Style: simple English. All scores below are TRAIN scores. Validation is NOT checked yet.
+
+----------------------------------------------------------------------
+PART 1. WHAT WE RAN
+----------------------------------------------------------------------
+- 5 tasks, 2 seeds each, 3 arms per task, up to 500 attempts per run.
+- Cloudcast had 2 more seeds (p2, p3) with the "WHEN PROGRESS STALLS" block.
+- Arms:
+    stock        no harness change (only the prompt changes)
+    valid        valid-only parents and context, bootstrap note
+    valid_nometa valid, and strategy evolution OFF
+    valid_stag   valid, and relative stagnation rule (used on cloudcast, signal)
+- "Attempts" count every model call. Failed calls use part of the 500.
+
+----------------------------------------------------------------------
+PART 2. RESULTS (best train score, 2 seeds)
+----------------------------------------------------------------------
+Task          Laksh   stock           valid          valid_nometa    valid_stag
+circle        0       0.964 / 0.971   0.987 / 0.902  0.999 / 0.922   -
+heilbronn     0.439   0.834 / 0.467   0.842 / 0.667  0.696 / 0.227   -
+prism         24.29   25.86 / 26.15   25.44 / 25.68  26.05 / 25.95   -
+signal        0.681   0.667 / 0.617   0.667 / 0.666  -               0.645 / 0.563
+cloudcast     0.00526 0.00526 (all)   0.00526-0.00613 -              0.00526 (all)
+
+Some runs did not reach 500 attempts (circle valid, heilbronn valid, some stock).
+Prism train limit is about 26.18. Cloudcast seed is 0.00526 train.
+
+----------------------------------------------------------------------
+PART 3. WHAT THE RESULTS SAY
+----------------------------------------------------------------------
+1. The prompt changes give the big gains.
+   Circle went from 0 to 0.96-0.999 in the stock arm too. The cause is the
+   repair step in the prompt. Heilbronn also went up in the stock arm.
+2. The harness arms (valid, valid_nometa) are not better than stock.
+   The gap between two seeds of one arm (heilbronn: 0.23 to 0.70) is larger
+   than the gap between arms. We cannot claim an arm wins.
+3. valid_stag is worse on signal (0.563 for seed 1). Drop it.
+4. Signal is not better than Laksh (0.667 against 0.681).
+5. Cloudcast fails. 8 runs of 500 attempts stayed at the seed score.
+   One run reached 0.00613. The Steiner reference gets 0.0088-0.0092.
+   The stall/pivot block did not help.
+6. Prism is close to its limit (26.15 of 26.18). Little room is left.
+7. Hints in the prompt: prism, signal and circle have "HOW TO SEARCH"
+   sections (by Laksh). Cloudcast has none. The circle and Heilbronn prompts
+   also have a repair recipe. The TA has not said if this is allowed.
+
+Open checks:
+- Run select_on_val.py on all finished runs. Compare val with train.
+- Add more seeds. Two seeds are too few to rank arms.
+
+----------------------------------------------------------------------
+PART 4. SHINKAEVOLVE (Sakana AI, arXiv 2509.19349)
+----------------------------------------------------------------------
+Parts of ShinkaEvolve:
+ a. Islands. 2 islands (circle packing). The best program of an island does
+    not migrate. An island is picked first, then parent and inspirations.
+ b. Parent choice, "weighted". Weight = sigmoid(10 * (score - median)) times
+    1/(1 + number of children of that program). Good and rarely used
+    programs are chosen more often.
+ c. Inspirations. 4 random archive programs and 2 top programs go in the prompt.
+ d. Three edit types: diff (45%), full rewrite (45%), crossover (10%).
+ e. Meta-scratchpad. Every 10 generations a small LLM summarises recent
+    programs and writes recommendations. They are added to the next prompts.
+ f. Novelty rejection. A new program is embedded (text-embedding-3-small).
+    If cosine similarity with the island is above 0.95, an LLM judge decides
+    if it is really different. If not, it is thrown away before evaluation.
+ g. LLM bandit. UCB1 picks which LLM (and temperature) writes each edit.
+    The reward is higher when the child beats its parent.
+ h. Budget. 150 evaluations on circle packing. Up to 5 parallel jobs.
+ Ablations in the paper (circle packing): weighted parent choice beats random
+ and hill climbing. Embedding rejection gives a large gain. The LLM judge
+ adds little. The bandit beats a single LLM.
+
+----------------------------------------------------------------------
+PART 5. DIFFERENCES: SHINKA AND OUR PIPELINE (EvoX base)
+----------------------------------------------------------------------
+Item                 Shinka                          Ours now
+Population           islands + archive               one database
+Parent choice        score x novelty weight          uniform random
+Score-0 parents      rarely chosen (low score)       allowed in stock; removed in "valid"
+Inspirations         top-2 + 4 random                top programs by EvoX strategy
+Edit types           diff, rewrite, crossover        diff only (rewrite splice is a fallback)
+Search guidance      meta-scratchpad every 10 gens   strategy evolution every 50 attempts
+                     (summary of results)            (new sampling code) + stall block in prompt
+Duplicate filter     embedding + LLM judge           syntax / noop / stub / undefined-name screens
+LLM choice           UCB1 over many LLMs             not possible: one fixed LLM
+Budget use           150 evaluations                 500 attempts, failed ones count
+
+What this means:
+- The bandit over LLMs cannot be used. The model is fixed. A bandit over
+  edit types is possible (our planned 60/30/10 local/structural/fresh).
+- Embedding novelty needs a second model. We can use a cheap substitute:
+  AST hash or difflib ratio against existing programs. No extra model.
+- Weighted parent choice is the simplest part to copy. It is a few lines in
+  database.sample and it fixes our uniform choice. It also handles the
+  zero-score problem in a soft way.
+- Crossover and full rewrite are not in our pipeline. Rewrite is useful when
+  the diff format fails; crossover mixes two ideas.
+- The meta-scratchpad is close to the idea of our stall block, but it is
+  driven by real results. Our stall block is a fixed text.
+- Shinka uses 150 evaluations well. We have 500. The risk for us is not
+  budget but wasted attempts (invalid output, same idea again).
+
+Shinka ideas to try, cheapest first (each is an ablation arm):
+ 1. Weighted parent choice with offspring-count penalty.
+ 2. Duplicate filter with AST hash (free) and difflib (cheap).
+ 3. Edit-type mix: diff / rewrite / crossover with fixed probabilities.
+ 4. Scratchpad: every N attempts, call the same Qwen model once to write
+    3 lines of lessons from the last attempts. Costs one call per N.
+We do NOT copy islands first. Islands help when the budget is large; with
+500 attempts the gain is not shown.
+
+----------------------------------------------------------------------
+PART 6. NEXT STEPS
+----------------------------------------------------------------------
+1. Validation check of all finished runs.
+2. Ask the TA: are algorithm hints in prompt.txt allowed?
+3. Decide: keep or remove the HOW TO SEARCH sections.
+4. Build the weighted-parent and AST-duplicate arms. Run 3 seeds each.
+5. Cloudcast: if hints are allowed, add the Steiner sentence (parked).
+   If not, test the scratchpad or crossover on cloudcast.
