@@ -1,0 +1,59 @@
+#!/bin/bash
+#PBS -N shinka_shared
+#PBS -P col870.cs1230848.course
+#PBS -q standard
+#PBS -l select=1:ncpus=16
+#PBS -l walltime=10:00:00
+#PBS -j oe
+#PBS -o /home/cse/btech/cs1230848/Sem7/COL870/project/COL870_Research/jobs/logs/shinka/shared.out
+#
+# ShinkaEvolve counterpart of run_evox_shared.pbs: CPU-only loop talking to the shared
+# vLLM server started by jobs/serve_shared_vllm.pbs.
+#
+# Usage:
+#   qsub -v PROBLEM=cloudcast -l walltime=06:00:00 jobs/run_shinka_shared.pbs
+#   qsub -v PROBLEM=heilbronn_triangle jobs/run_shinka_shared.pbs
+# Resume a stopped/walltime-killed run: submit the SAME command again (Shinka resumes from
+# outputs/shinka/<task>_baseline/programs.sqlite; the budget is the total, 500).
+# Optional -v vars: ITERS=<total n> OUTPUT=<dir>
+set -euo pipefail
+
+: "${PROBLEM:?Pass -v PROBLEM=<task_name>, e.g. -v PROBLEM=cloudcast}"
+
+PROJ="/home/cse/btech/cs1230848/Sem7/COL870/project"
+ROOT="$PROJ/COL870_Research"
+PY="$ROOT/.venv/bin/python"
+LOG="$ROOT/jobs/logs/shinka"
+ENDPOINT_FILE="$PROJ/jobs/vllm_endpoint.txt"
+OUT="${OUTPUT:-$ROOT/outputs/shinka/${PROBLEM}_baseline}"
+cd "$ROOT"
+mkdir -p "$LOG"
+
+echo "=== $PBS_JOBID on $(hostname)  PROBLEM=$PROBLEM  $(date)"
+
+for i in $(seq 1 180); do
+  [ -s "$ENDPOINT_FILE" ] && break
+  sleep 10
+done
+[ -s "$ENDPOINT_FILE" ] || { echo "No $ENDPOINT_FILE after 30min -- is jobs/serve_shared_vllm.pbs running?"; exit 1; }
+API_BASE="$(cat "$ENDPOINT_FILE")"
+
+for i in $(seq 1 30); do
+  curl -sf "$API_BASE/models" >/dev/null && break
+  sleep 10
+done
+curl -sf "$API_BASE/models" >/dev/null || { echo "Shared vLLM at $API_BASE not reachable from this node."; exit 1; }
+echo "Using shared vLLM at $API_BASE"
+
+# 4 concurrent evaluations x 4 instance workers = 16 CPUs
+export PYTHONUNBUFFERED=1 EVAL_PARALLEL=4
+
+"$PY" -c "import yaml, numpy, scipy, pandas, networkx, openai, shinka" || {
+  echo "Missing deps. On a login node: $PY -m pip install -r $ROOT/requirements.txt"
+  exit 1
+}
+
+ARGS=("$PROBLEM" --output "$OUT" --api-base "$API_BASE")
+[ -n "${ITERS:-}" ] && ARGS+=(--iterations "$ITERS")
+
+"$PY" run_shinka.py "${ARGS[@]}"
