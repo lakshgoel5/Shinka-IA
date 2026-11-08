@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 from pathlib import Path
 
 from skydiscover import Runner
@@ -99,6 +100,12 @@ def parse_args() -> argparse.Namespace:
         default=0,
         help="Stop after this many real candidate evaluations (0 = off); counts evaluations, not attempts.",
     )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="RNG seed of the program database (parent and context selection). LLM sampling is not seeded.",
+    )
     return parser.parse_args()
 
 
@@ -111,6 +118,18 @@ ARMS = {
     "valid_nometa": {**_BASE, "AHD_VALID_ONLY": "1", "AHD_BOOTSTRAP": "1", "_SWITCH": "100000"},  # strategy evolution off
     "valid_stag": {**_BASE, "AHD_VALID_ONLY": "1", "AHD_BOOTSTRAP": "1", "AHD_STAG_REL": "0.001"},
 }
+# Soundness ideas (notes/SOUNDNESS_PLAN.md): each adds one component to `valid`.
+_VALID = ARMS["valid"]
+ARMS.update({
+    "v_gate": {**_VALID, "AHD_GATE": "1"},                                  # idea 5
+    "v_idea": {**_VALID, "AHD_IDEA": "1"},                                  # idea 6, plan before code, not reviewed
+    "v_ideagate": {**_VALID, "AHD_IDEA": "1", "AHD_IDEA_GATE": "1"},        # idea 6, plan reviewed by the strict critic
+    "v_fb": {**_VALID, "AHD_FEEDBACK": "1"},                                # idea 7, three-lens critic
+    "v_fbplain": {**_VALID, "AHD_FEEDBACK": "1", "AHD_CRITIC_FORM": "plain"},  # idea 7, plain critic (A1)
+    "v_pivot": {**_VALID, "AHD_PIVOT": "1", "AHD_STAG_REL": "0.001"},       # idea 8
+    "v_rel": {**_VALID, "AHD_RELATIVE": "1"},                               # idea 11
+    "v_hint": {**_VALID, "AHD_HINT": "1"},                                  # control: problems/<task>/hint.txt added to the prompt
+})
 
 
 def install_ahd(arm: str, extra_env: list, output: Path | None, max_evals: int) -> dict:
@@ -146,6 +165,7 @@ async def run(
     extra_env: list | None = None,
     switch_interval: int | None = None,
     max_evals: int = 0,
+    seed: int | None = None,
 ) -> int:
     problem_dir = PROBLEMS_ROOT / problem
     config = load_config(problem_dir / "config.yaml")
@@ -158,8 +178,18 @@ async def run(
         config.search.switch_interval = switch_interval
         print(f"search.switch_interval -> {switch_interval}")
 
+    if seed is not None:
+        config.search.database.random_seed = seed
+        print(f"search.database.random_seed -> {seed}")
+
     # prompt.txt is the only problem-level customization.
     system_prompt = (problem_dir / "prompt.txt").read_text(encoding="utf-8")
+    hint_file = problem_dir / "hint.txt"
+    if os.environ.get("AHD_HINT") == "1" and hint_file.exists():  # text-only hint, placed before the search advice
+        hint, cut = hint_file.read_text(encoding="utf-8").strip(), system_prompt.find("WHEN PROGRESS STALLS")
+        cut = cut if cut >= 0 else len(system_prompt)
+        system_prompt = f"{system_prompt[:cut]}{hint}\n\n{system_prompt[cut:]}"
+        print(f"hint added from {hint_file}")
     config.context_builder.system_message = system_prompt
     config.llm.update_model_params({"system_message": system_prompt}, overwrite=True)
 
@@ -201,7 +231,7 @@ def main() -> int:
     return asyncio.run(
         run(
             args.problem, args.iterations, args.output, args.checkpoint, args.api_base,
-            args.arm, args.env, args.switch_interval, args.max_evals,
+            args.arm, args.env, args.switch_interval, args.max_evals, args.seed,
         )
     )
 

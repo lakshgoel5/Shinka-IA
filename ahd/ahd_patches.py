@@ -54,6 +54,10 @@ def count_tokens(system: str, user: str) -> int:
 class State:
     evals = 0
     attempts = 0
+    call_kind = None   # set by ahd/critic.py so its calls are logged under their own kind
+    reserve = 0        # tokens of critic text that will be appended to the prompt
+    post_eval = None   # hook of ahd/critic.py, run after each evaluation
+    orig_eval = None   # the evaluator without counting (used for analysis-only evaluations)
 
 
 def _log(name, **kw):
@@ -111,7 +115,7 @@ def install():
     async def call_llm(self, system_message, user_message, **kw):
         t0 = time.time()
         res = await orig_call(self, system_message, user_message, **kw)
-        kind = "ping" if kw.get("max_tokens") == 1 else ("strategy" if "EvolvedProgramDatabase" in (user_message or "") else "solution")
+        kind = State.call_kind or "ping" if kw.get("max_tokens") == 1 or State.call_kind else ("strategy" if "EvolvedProgramDatabase" in (user_message or "") else "solution")
         _log("events.jsonl", ev="llm", kind=kind, prompt_tokens=count_tokens(system_message, user_message),
              out_chars=len(res.text or ""), lat_s=round(time.time() - t0, 3))
         State.attempts += 1
@@ -127,10 +131,13 @@ def install():
         before = count_tokens(prompt["system"], prompt["user"])
         n_ctx0 = sum(len(v) for v in context_programs.values()) if isinstance(context_programs, dict) else len(context_programs)
         after, n_ctx = before, n_ctx0
-        if budget and before > budget:
+        limit = budget - State.reserve
+        if budget and before > limit:
+            if State.reserve and before <= budget:
+                _log("events.jsonl", ev="cap_drop", tokens=before, reserve=State.reserve)
             ctx = {k: list(v) for k, v in context_programs.items()} if isinstance(context_programs, dict) else {"": list(context_programs)}
             fa = list(failed_attempts)
-            while after > budget:
+            while after > limit:
                 keys = [k for k, v in ctx.items() if v]
                 if keys:
                     ctx[keys[-1]].pop()
@@ -222,8 +229,11 @@ def install():
                 m = res.metrics or {}
                 _log("events.jsonl", ev="eval", n=State.evals, score=m.get("combined_score"), n_failed=m.get("n_failed"),
                      n_instances=m.get("n_instances"), n_timeout=m.get("n_timeout"), dt=round(time.time() - t0, 3))
+                if State.post_eval:
+                    res = await State.post_eval(self, a[0], res)
                 return res
 
+            State.orig_eval = orig_eval
             self.evaluator.evaluate_program = wrapped
             self.evaluator._ahd_wrapped = True
         if is_task and max_evals and State.evals >= max_evals:
@@ -325,3 +335,7 @@ def install():
         ec.CoEvolutionController._should_evolve_search = should_evolve_search
         _log("events.jsonl", ev="stag_rel", value=stag_rel)
 
+    # ---------------- soundness critic and the ideas built on it (ahd/critic.py) ----------------
+    import critic
+
+    critic.install(C, dc, State, _log, count_tokens)

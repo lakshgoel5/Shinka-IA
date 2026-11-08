@@ -11,6 +11,7 @@
 #        -v RUNS="cloudcast:stock cloudcast:valid cloudcast:valid_stag",TAG=s0 jobs/vijay/gpu_job.pbs
 # -v: RUNS (space separated task:arm), TAG (suffix of output dir), ITERS (default 500), LIMIT_H (per-run wall-clock hours;
 #     default 5 for prism/cloudcast/signal_processing, 10 otherwise), GEN_CFG=vllm (ignore model repo sampling defaults).
+#     RUN_ARGS: extra options for run_skydiscover.py, e.g. "--switch-interval 8 --env AHD_SHADOW=20".
 set -uo pipefail
 : "${RUNS:?-v RUNS=\"task:arm task:arm\"}"
 source /home/cse/dual/cs5231103/ahd/COL870_Research/jobs/vijay/common.sh
@@ -58,7 +59,7 @@ for R in $RUNS; do
   echo "start $P/$A limit=${H}h out=$OUT"
   # SIGINT lets SkyDiscover finish and checkpoint cleanly at the wall-clock limit.
   ( timeout --signal=INT "${H}h" "$PY" run_skydiscover.py "$P" --arm "$A" --iterations "$ITERS" \
-      --output "$OUT" --api-base "$API_BASE" > "$LOGS/run_${P}_${A}_${TAG}.log" 2>&1
+      --output "$OUT" --api-base "$API_BASE" ${RUN_ARGS:-} > "$LOGS/run_${P}_${A}_${TAG}.log" 2>&1
     echo "finished $P/$A rc=$? $(date)"
     "$PY" ahd/select_on_val.py --run "$OUT" --problem "problems/$P" --top-k 20 --out "$OUT/val_selected.py" \
       > "$LOGS/select_${P}_${A}_${TAG}.log" 2>&1 ) &

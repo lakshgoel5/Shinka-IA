@@ -103,6 +103,16 @@ class Handler(BaseHTTPRequestHandler):
                 f.write(json.dumps({"kind": "strategy" if is_strategy else "solution", "messages": msgs}) + "\n")
         if is_ping:
             out = "ok"
+        elif "You review one heuristic program" in text:   # critic (ahd/critic.py)
+            out = json.dumps({"verdict": "BREAKS" if r < 0.5 else "HOLDS", "severity": 5 if r < 0.3 else 2,
+                              "premise": "p", "risk": "r", "repair": "fix"}) if r < 0.9 else "not json"
+            kind = "critic"
+        elif "You review a search for heuristic programs" in text:
+            out = json.dumps({"premise": "assumption", "risk": "limits", "repair": "other direction"})
+            kind = "pivot"
+        elif "You design algorithms" in text:
+            out = "Use a different ordering of the models."
+            kind = "idea"
         elif is_strategy:
             code = SEED_STRATEGY.read_text()
             if r < 0.3:                      # emulate a broken strategy

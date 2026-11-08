@@ -1,0 +1,2 @@
+HOW TO SEARCH (ideas, not a canned solution)
+Build one shared tree that reaches every destination, for example a greedy Steiner-tree heuristic or a minimum spanning tree over shortest-path distances, then route every partition along it. Trees may pass through regions that are not destinations.
