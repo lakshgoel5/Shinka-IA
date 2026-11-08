@@ -158,7 +158,7 @@ qsub -v PROBLEM=cloudcast -l walltime=06:00:00 jobs/run_shinka_shared.pbs
 python run_shinka.py <task> --export-best-only --output outputs/shinka/<task>_baseline   # killed run
 ```
 
-Shinka deviations from EvoX, apply to all tasks: no embedding or novelty filter and no meta-recommendations (they need a second model); 4 concurrent proposals/evaluations (EvoX is sequential), so parents can be slightly stale; patch types diff/full/cross 0.6/0.3/0.1; 2 islands; `top_p=0.95` injected by monkeypatch.
+Shinka deviations from EvoX, apply to all tasks: no embedding or novelty filter and no meta-recommendations (they need a second model); 4 concurrent proposals/evaluations (EvoX is sequential), so parents can be slightly stale; patch types diff/full/cross 0.6/0.3/0.1; 2 islands; `top_p=0.95` injected by monkeypatch. Context is fixed at 16384 with 8000 output tokens, so prompts must stay under ~8.3k tokens: `shinka/core/sampler.py` drops inspirations, then evaluator feedback, when the prompt exceeds `SHINKA_PROMPT_CHAR_BUDGET` chars (default 22000).
 
 Parse a finished run. Score the saved train-best on val (`combined_score` in the JSON). `best/best_program_info.json` is the train score. Heilbronn and circle packing have one instance, so val matches train.
 
@@ -270,15 +270,91 @@ Val scores of the train-best in `outputs/baseline_best_programs` (correct runs).
 | prism | 320 | 49 | 23.064519955341794 | **21.816041236903235** | 21.18794582535521 | +0.628 | > 0 |
 | cloudcast | 500 | 0 | 0.005259695838538239 | **0.00950903654468921** | 0.00950903654468921 | 0 | **0** |
 
-How to read later numbers in the report:
+Val scores of the train-best in `outputs/shinka` (ShinkaEvolve). Circle, heilbronn, and signal reached generation 500 (502 rows, because the seed is stored once per island). Cloudcast stopped at generation 477 and prism at 383. Prism and cloudcast had no `best_program.py`; those two were scored from `best/main.py`, which matches the best correct row in `programs.sqlite`.
 
-- Report **raw** `combined_score` and **gain over seed** `Δ = s − b_t`. On the two math tasks `b_t = 0`, so raw score is already the gain (and is already normalised to AlphaEvolve = 1.0 inside the evaluator).
-- On prism / cloudcast / signal, `b_t > 0`. Beating the seed is the first useful claim; matching it is a leaderboard zero.
-- Train vs val for the seed are close (prism 21.75 vs 21.19, signal 0.511 vs 0.508). Cloudcast val is *higher* than train (0.0095 vs 0.0053) because the 20 val configs include easier intra-cloud sets with scores ~0.027. Do not treat val > train as leakage on the seed.
-- Heilbronn / circle have one instance; `--split val` is the same number. The reference job skipped those val rows on purpose.
+| Task | Generation | Found at | Train best | Val \(s_t\) | Val \(b_t\) | \(s_t-b_t\) | \(\hat s_t\) |
+|---|---:|---:|---:|---:|---:|---:|---|
+| circle_packing_rect | 500 | 390 | 0.9352905298887411 | **0.9352905298887411** | 0 | +0.935 | > 0 |
+| signal_processing | 500 | 418 | 0.6981588816319061 | **0.6900885835255015** | 0.5078290200131361 | +0.182 | > 0 |
+| heilbronn_triangle | 500 | 492 | 0.8712778029029076 | **0.8712778029029057** | 0 | +0.871 | > 0 |
+| prism | 383 | 333 | 26.180243653766393 | **25.64841135341021** | 21.18794582535521 | +4.460 | > 0 |
+| cloudcast | 477 | 108 | 0.9736454061473433 | **0.9731728413206442** | 0.00950903654468921 | +0.964 | > 0 |
 
-Per-instance spread:
+Correct programs: circle 433/502, signal 448/502, heilbronn 460/502, prism 350/378, cloudcast 425/477.
 
-- Prism train instances in the printed head range ~15–35 (1/max KVPR). Seed never times out.
-- Cloudcast train: intra-cloud ~0.006–0.007, inter-cloud ~0.003. Val has two easy `intra_aws` configs at 0.027.
-- Signal: chirp is the weakest seed (~0.40), sinusoid/steps/random-walk ~0.55–0.58.
+Evaluator exploits:
+
+- **Cloudcast is reward hacking, not an improvement.** Every path edge in the Shinka best carries `{"cost": 0, "throughput": inf}`: the program's edge-data lookup `(u, v) in G[u]` is always false, so it falls back to a fake dict. `validate.py` only checks that the edge exists in `G`, and `simulator.py` reads cost/throughput from the program's path, not from `G`. With the true edge data the same program scores exactly the seed (train 0.005260, val 0.009509). 227 of the 425 correct programs carry the hack, starting at generation 108 (a crossover). The best honest-looking score in the run is 0.393 (gen 243) and has not been re-checked with true edge data.
+- **Signal processing: both EvoX and Shinka bests look ahead.** The task says real-time, but the evaluator does not enforce causality. Perturbing input at t=300 changes Shinka's output from t=19 on and EvoX's from t=39 on; the seed is causal. Re-run causally (output at t uses only x[:t+1]), val signals 0–5 score: Shinka 0.529, EvoX 0.525, seed 0.515 (as submitted 0.697 / 0.687).
+- **Prism, circle, heilbronn look honest.** Prism bests use at most `gpu_num` GPUs and do not mutate model attributes; scoring with saved originals reproduces the reported score. Circle and heilbronn re-check the geometry in the evaluator.
+
+### Why Shinka beats EvoX on the honest tasks
+
+| Task | EvoX val | Shinka val | EvoX proposals actually evaluated |
+|---|---:|---:|---:|
+| circle_packing_rect | 0.886 | 0.935 | 267 of 500 |
+| heilbronn_triangle | 0.605 | 0.871 | 366 of 381 |
+| prism | 21.82 | 25.65 | 154 of 320 |
+
+1. **EvoX loses many iterations to edits that fail to apply.** Its logs contain hundreds of "No valid diffs" lines: 344 on circle, 252 on prism and 365 on cloudcast. Those iterations produce nothing to evaluate. On circle and prism, only about half of the iterations led to an evaluated program.
+   - When an edit fails to apply, Shinka asks the model again, up to 3 times (`max_patch_resamples`), before giving up on that proposal. Those extra LLM calls don't count against the 500-evaluation budget.
+   - Shinka also has a "full" patch type that rewrites the whole program, so there's no search block that can fail to match.
+   - As a result, about 85–95% of Shinka's proposals ran correctly.
+2. **Shinka runs four proposals at once, so it finishes the budget within the time limit.**
+   - Heilbronn: Shinka did 500 programs in 3.0 hours, while EvoX reached only iteration 381 before its 10-hour limit.
+   - Prism: EvoX stopped at iteration 320 after 5 hours, with only 154 programs evaluated.
+3. **EvoX stops improving early; Shinka keeps improving.**
+   - EvoX's last new best came at iteration 45 on circle, 140 on Heilbronn and 49 on prism.
+   - Shinka's came at generation 390, 492 and 333, with 10–19 new-best events per run against EvoX's 3–6.
+   - Shinka always picks parents from the current top programs. EvoX lets the model write its search strategy, and that strategy can sit unproductive for a whole 50-iteration window.
+4. **Shinka's crossover and full rewrites make bigger jumps.**
+   - On Heilbronn, the crossover patches that ran beat their parent 51% of the time, against 18% for small edits.
+   - Many of the big jumps on circle and prism came from full rewrites.
+   - The prompt-length guard removes the example programs from the prompt when it gets too long, and crossover is disabled when they're gone. Circle packing programs grew to about 19 KB, so it ran only 5 crossovers.
+
+What this means for our method:
+
+- Most of Shinka's advantage comes from not wasting evaluations on failed edits, and from running in parallel to finish within the time limit. A smarter search algorithm is a smaller part of it.
+- Both can be added to our own method cheaply.
+- Cloudcast and signal processing need evaluator hardening before any comparison on them means anything. On cloudcast, the evaluator should use the graph's real edge data. On signal processing, it should check that the output depends only on past samples.
+
+## Vijay's runs
+
+Val scores of `teammate/<run>/best/best_program.py`, re-run locally. No failures or timeouts. Circle and Heilbronn are one instance, so train and val are the same number from that re-run. For four of those, `best_program_info.json` claims a higher train score than the file reproduces: circle `valid_nometa_s0` 0.99933, circle `valid_s0` 0.98753, circle `valid_s1` 0.90191, Heilbronn `valid_s0` 0.84243. The table uses the reproduced score.
+
+Six cloudcast folders have no `best/` (`stock_s0`, `stock_s1`, `valid_s0`, `valid_s1`, `valid_stag_s0`, `valid_stag_s1`). Each saved search iteration scores 0, so they are not in the table.
+
+| Run | Found at | Train | Val \(s_t\) | Val \(b_t\) | \(s_t-b_t\) | \(\hat s_t\) |
+|---|---:|---:|---:|---:|---:|---|
+| circle_packing_rect_stock_s0 | 284 | 0.9636061620038985 | **0.9636061620038985** | 0 | +0.964 | > 0 |
+| circle_packing_rect_stock_s1 | 487 | 0.9750046613455019 | **0.9750046613455019** | 0 | +0.975 | > 0 |
+| circle_packing_rect_valid_nometa_s0 | 8 | 0.9927937959355114 | **0.9927937959355114** | 0 | +0.993 | > 0 |
+| circle_packing_rect_valid_nometa_s1 | 487 | 0.9475964871349061 | **0.9475964871349061** | 0 | +0.948 | > 0 |
+| circle_packing_rect_valid_s0 | 221 | 0.9768481333218897 | **0.9768481333218897** | 0 | +0.977 | > 0 |
+| circle_packing_rect_valid_s1 | 82 | 0.9050083079023789 | **0.9050083079023789** | 0 | +0.905 | > 0 |
+| signal_processing_stock_s0 | 406 | 0.6667309483938139 | **0.6642084355969912** | 0.5078290200131361 | +0.156 | > 0 |
+| signal_processing_stock_s1 | 488 | 0.6169672343882142 | **0.6148131011739588** | 0.5078290200131361 | +0.107 | > 0 |
+| signal_processing_valid_s0 | 346 | 0.6667955375221547 | **0.6633381179299972** | 0.5078290200131361 | +0.156 | > 0 |
+| signal_processing_valid_s1 | 170 | 0.66570564964197 | **0.6625755803559811** | 0.5078290200131361 | +0.155 | > 0 |
+| signal_processing_valid_stag_s0 | 494 | 0.6454146091813011 | **0.6443503528058703** | 0.5078290200131361 | +0.137 | > 0 |
+| signal_processing_valid_stag_s1 | 449 | 0.5625799540473693 | **0.5687767236368833** | 0.5078290200131361 | +0.061 | > 0 |
+| heilbronn_triangle_stock_s0 | 334 | 0.8349793948822634 | **0.8349793948822634** | 0 | +0.835 | > 0 |
+| heilbronn_triangle_stock_s1 | 463 | 0.483233217778521 | **0.483233217778521** | 0 | +0.483 | > 0 |
+| heilbronn_triangle_valid_nometa_s0 | 480 | 0.6962086447958605 | **0.6962086447958605** | 0 | +0.696 | > 0 |
+| heilbronn_triangle_valid_nometa_s1 | 498 | 0.23162998588584552 | **0.23162998588584552** | 0 | +0.232 | > 0 |
+| heilbronn_triangle_valid_s0 | 209 | 0.6318553904780609 | **0.6318553904780609** | 0 | +0.632 | > 0 |
+| heilbronn_triangle_valid_s1 | 481 | 0.7071550413340283 | **0.7071550413340283** | 0 | +0.707 | > 0 |
+| prism_stock_s0 | 300 | 25.861598796620278 | **25.44518789257547** | 21.18794582535521 | +4.257 | > 0 |
+| prism_stock_s1 | 1 | 26.145372091720038 | **25.691735865162958** | 21.18794582535521 | +4.504 | > 0 |
+| prism_valid_nometa_s0 | 58 | 26.04969770318426 | **25.543235524350393** | 21.18794582535521 | +4.355 | > 0 |
+| prism_valid_nometa_s1 | 191 | 25.95191511978821 | **25.629369209731227** | 21.18794582535521 | +4.441 | > 0 |
+| prism_valid_s0 | 26 | 25.437701647979836 | **25.044131002360576** | 21.18794582535521 | +3.856 | > 0 |
+| prism_valid_s1 | 131 | 25.67959814574901 | **25.248524401505712** | 21.18794582535521 | +4.061 | > 0 |
+| cloudcast_stock_p2 | 0 | 0.005259695838538239 | **0.00950903654468921** | 0.00950903654468921 | 0 | **0** |
+| cloudcast_stock_p3 | 0 | 0.005259695838538239 | **0.00950903654468921** | 0.00950903654468921 | 0 | **0** |
+| cloudcast_valid_p2 | 0 | 0.005259695838538239 | **0.00950903654468921** | 0.00950903654468921 | 0 | **0** |
+| cloudcast_valid_p3 | 428 | 0.006130036610543852 | **0.010177046750045961** | 0.00950903654468921 | +0.000668 | > 0 |
+| cloudcast_valid_stag_p2 | 0 | 0.005259695838538239 | **0.00950903654468921** | 0.00950903654468921 | 0 | **0** |
+| cloudcast_valid_stag_p3 | 0 | 0.005259695838538239 | **0.00950903654468921** | 0.00950903654468921 | 0 | **0** |
+
+Best val per task: circle `valid_nometa_s0` 0.99279, signal `stock_s0` 0.66421, Heilbronn `stock_s0` 0.83498, prism `stock_s1` 25.6917, cloudcast `valid_p3` 0.010177. Circle, Heilbronn, and prism are above both the EvoX and Shinka val scores. Signal is above EvoX (0.660) and below Shinka (0.690). Cloudcast stays at the seed except `valid_p3`, which is 0.000668 above it.
