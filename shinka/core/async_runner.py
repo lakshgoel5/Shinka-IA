@@ -3839,6 +3839,11 @@ class ShinkaEvolveRunner:
                         "resample_attempt": resample_attempt,
                         "patch_attempt": patch_attempt + 1,
                         "prompt_budget": budget_report,
+                        # patch_type above is the EFFECTIVE operator (the one whose
+                        # format instructions were sent and whose apply logic ran).
+                        "requested_patch_type": (budget_report or {}).get(
+                            "patch_type_initial", patch_type
+                        ),
                         "system_prompt_id": current_prompt_id,  # Track evolved prompt
                         **llm_kwargs,
                         "llm_result": response.to_dict() if response else None,
@@ -3890,6 +3895,9 @@ class ShinkaEvolveRunner:
                 "error_attempt": "Max attempts reached without successful patch",
                 "last_error_msg": error_str if "error_str" in locals() else None,
                 "prompt_budget": budget_report,
+                "requested_patch_type": (budget_report or {}).get(
+                    "patch_type_initial", patch_type
+                ),
                 "novelty_attempt": novelty_attempt,
                 "resample_attempt": resample_attempt,
                 "patch_attempt": self.evo_config.max_patch_attempts,

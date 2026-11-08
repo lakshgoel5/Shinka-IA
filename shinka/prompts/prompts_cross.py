@@ -54,20 +54,32 @@ IMPORTANT: Make sure your rewritten program maintains the same inputs and output
 """.rstrip()
 
 
-def get_cross_component(
-    archive_inspirations: List[Program],
-    top_k_inspirations: List[Program],
-    language: str = "python",
-) -> str:
-    all_inspirations = archive_inspirations + top_k_inspirations
-
-    # TODO(RobertTLange): Compute embedding distance between all inspirations and parent - max?! for more diversity
-
-    # Sample a random inspiration
-    inspiration = random.choice(all_inspirations)
-
+def format_cross_component(inspiration: Program, language: str = "python") -> str:
+    """Render the crossover partner section for a given inspiration."""
     crossover_inspiration = "# Crossover Inspiration Programs\n"
     crossover_inspiration += f"```{language}\n{inspiration.code}\n```\n\n"
     crossover_inspiration += f"Performance metrics: {perf_str(inspiration.combined_score, inspiration.public_metrics)}\n\n"
 
     return crossover_inspiration
+
+
+def choose_cross_partner(
+    archive_inspirations: List[Program],
+    top_k_inspirations: List[Program],
+) -> Program:
+    """Pick the crossover partner (uniformly at random, as always)."""
+    all_inspirations = archive_inspirations + top_k_inspirations
+
+    # TODO(RobertTLange): Compute embedding distance between all inspirations and parent - max?! for more diversity
+
+    # Sample a random inspiration
+    return random.choice(all_inspirations)
+
+
+def get_cross_component(
+    archive_inspirations: List[Program],
+    top_k_inspirations: List[Program],
+    language: str = "python",
+) -> str:
+    inspiration = choose_cross_partner(archive_inspirations, top_k_inspirations)
+    return format_cross_component(inspiration, language)

@@ -171,12 +171,16 @@ class PromptBudgeter:
         has_error: bool,
         program_chars: int,
         allow_compact: bool = True,
+        allow_truncation: bool = True,
     ) -> Dict[str, Any]:
         """Return ``{"prompt": {...}, "report": {...}}`` for the first level that fits.
 
         ``render`` must be deterministic and side-effect free (draw any randomness
         before calling). ``allow_compact=False`` skips level 2 (used when the full
         text of the history entries is the point, e.g. crossover).
+        ``allow_truncation=False`` skips level 5 (used when the model must reproduce
+        the whole program, e.g. fix mode): the bare-minimum prompt is returned with
+        ``fits=False`` instead of a truncated program.
         """
         budget = self.max_input_tokens
         history = sorted(history, key=lambda e: e.sort_key)  # oldest first
@@ -257,6 +261,15 @@ class PromptBudgeter:
             return out
 
         # Level 5: truncate the program itself.
+        if not allow_truncation:
+            level, plan, p, tokens = best
+            logger.warning(
+                "prompt_budget: prompt still ~%d tokens at the bare minimum (budget %d) and "
+                "truncation is not allowed for this operator",
+                tokens,
+                budget,
+            )
+            return {"prompt": p, "report": report(level, plan, p, tokens)}
         overhead_plan = BudgetPlan(history=[], include_last_error=False, program_char_limit=0)
         overhead_tokens = self.prompt_tokens(render(overhead_plan))
         allowed = self.counter.chars_for(budget - overhead_tokens)

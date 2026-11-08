@@ -20,7 +20,8 @@ from shinka.prompts import (
     FULL_SYS_FORMATS,
     CROSS_SYS_FORMAT,
     CROSS_ITER_MSG,
-    get_cross_component,
+    choose_cross_partner,
+    format_cross_component,
     FIX_SYS_FORMAT,
     FIX_ITER_MSG,
     format_error_output_section,
@@ -183,13 +184,15 @@ class PromptSampler:
             archive_inspirations, top_k_inspirations
         )
 
+        # Crossover partner: chosen once, with the same random draw as before. It is
+        # shown in its own "Crossover Inspiration" section, which is PROTECTED: it is
+        # not a droppable history entry and survives every level until bare_minimum.
         cross_component = ""
+        partner_id = None
         if patch_type == "cross":
-            cross_component = get_cross_component(
-                archive_inspirations,
-                top_k_inspirations,
-                language=self.language,
-            )
+            partner = choose_cross_partner(archive_inspirations, top_k_inspirations)
+            partner_id = partner.id
+            cross_component = format_cross_component(partner, language=self.language)
 
         def render(plan: BudgetPlan) -> Dict[str, str]:
             sys_out, user_out, final_type = self._assemble(
@@ -206,7 +209,17 @@ class PromptSampler:
         prompt = self._fit_prompt(
             render,
             history=[
-                HistoryEntry("inspiration", self._age(p), i, p)
+                # The partner's copy in the "prior programs" history is redundant (its
+                # full code is already in the protected crossover section), so it is
+                # the FIRST thing dropped, whatever its age. Every other inspiration
+                # drops oldest-generation first.
+                HistoryEntry(
+                    "inspiration",
+                    float("-inf") if p.id == partner_id else self._age(p),
+                    i,
+                    p,
+                    "crossover_partner_copy" if p.id == partner_id else "",
+                )
                 for i, p in enumerate(sorted_inspirations)
             ],
             parent=parent,
@@ -233,6 +246,7 @@ class PromptSampler:
         has_error: bool,
         initial_patch_type: str,
         allow_compact: bool = True,
+        allow_truncation: bool = True,
     ) -> Dict[str, str]:
         """Render at full detail, or degrade until it fits the token budget."""
         self.last_budget_report = None
@@ -246,10 +260,14 @@ class PromptSampler:
             has_error=has_error,
             program_chars=len(parent.code or ""),
             allow_compact=allow_compact,
+            allow_truncation=allow_truncation,
         )
         report = result["report"]
         report["patch_type_initial"] = initial_patch_type
         report["patch_type_final"] = result["prompt"]["patch_type"]
+        report["crossover_partner_kept"] = (
+            initial_patch_type == "cross" and report["patch_type_final"] == "cross"
+        )
         self.last_budget_report = report
         if report["action"] != "full":
             logger.info(
@@ -494,6 +512,9 @@ class PromptSampler:
                 (self.use_text_feedback and incorrect_program.text_feedback)
             ),
             initial_patch_type="fix",
+            # The fix reply is the WHOLE program (applied as a full rewrite), so the
+            # model must see all of it: never truncate the program in fix mode.
+            allow_truncation=False,
         )
 
         patch_type = "fix"

@@ -15,6 +15,8 @@ from .prompts_cross import (
     CROSS_SYS_FORMAT,
     CROSS_ITER_MSG,
     get_cross_component,
+    choose_cross_partner,
+    format_cross_component,
 )
 from .prompts_fix import (
     FIX_SYS_FORMAT,
@@ -59,6 +61,8 @@ __all__ = [
     "CROSS_SYS_FORMAT",
     "CROSS_ITER_MSG",
     "get_cross_component",
+    "choose_cross_partner",
+    "format_cross_component",
     "FIX_SYS_FORMAT",
     "FIX_ITER_MSG",
     "format_error_output_section",
