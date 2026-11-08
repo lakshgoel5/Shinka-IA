@@ -63,6 +63,34 @@ def validate_broadcast_topology(bc_t, source_node, terminal_nodes, num_partition
                     path_valid = False
                     break
 
+                # Verify the edge's cost/throughput match the real graph.
+                # The simulator computes cost and transfer time from edge_data, so
+                # without this a program could keep a real edge but claim a cheaper
+                # or faster one to inflate its score.
+                mismatch = None
+                for attr in ("cost", "throughput"):
+                    claimed = edge_data.get(attr) if isinstance(edge_data, dict) else None
+                    actual = G[edge_src][edge_dst].get(attr)
+                    if (
+                        claimed is None
+                        or actual is None
+                        or abs(float(claimed) - float(actual)) > 1e-9 * max(1.0, abs(float(actual)))
+                    ):
+                        mismatch = (attr, claimed, actual)
+                        break
+                if mismatch is not None:
+                    attr, claimed, actual = mismatch
+                    invalid_paths.append(
+                        (
+                            dst,
+                            partition_id,
+                            f"edge {edge_src}->{edge_dst} {attr} mismatch: "
+                            f"claimed {claimed}, actual {actual}",
+                        )
+                    )
+                    path_valid = False
+                    break
+
                 # Verify path continuity
                 if path_nodes[-1] != edge_src:
                     invalid_paths.append(
