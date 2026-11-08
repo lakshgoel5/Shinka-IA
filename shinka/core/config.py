@@ -62,6 +62,16 @@ class EvolutionConfig:
     use_text_feedback: bool = False
     max_api_costs: Optional[float] = None
     inspiration_sort_order: str = "ascending"
+
+    # Prompt budgeting experiment (shinka/core/prompt_budget.py). Off by default.
+    # Keeps the input under ``prompt_budget_max_input_tokens`` by dropping the least
+    # valuable prompt sections first (old inspirations -> compact inspirations ->
+    # feedback only -> bare minimum -> truncated program).
+    prompt_budget_enabled: bool = False
+    prompt_budget_max_input_tokens: int = 13384  # 16384 context - 3000 for the reply
+    prompt_budget_chars_per_token: float = 2.6  # conservative for Qwen on code
+    prompt_budget_min_history_keep: int = 1  # newest inspirations kept by level 1
+    prompt_budget_tokenizer: Optional[str] = None  # HF tokenizer path for exact counts
     enable_controlled_oversubscription: bool = False
     proposal_target_mode: str = "adaptive"
     proposal_target_min_samples: int = 5

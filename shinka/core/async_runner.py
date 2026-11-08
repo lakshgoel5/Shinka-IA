@@ -453,6 +453,11 @@ class ShinkaEvolveRunner:
             patch_type_probs=evo_config.patch_type_probs,
             use_text_feedback=evo_config.use_text_feedback,
             inspiration_sort_order=evo_config.inspiration_sort_order,
+            prompt_budget_enabled=evo_config.prompt_budget_enabled,
+            prompt_budget_max_input_tokens=evo_config.prompt_budget_max_input_tokens,
+            prompt_budget_chars_per_token=evo_config.prompt_budget_chars_per_token,
+            prompt_budget_min_history_keep=evo_config.prompt_budget_min_history_keep,
+            prompt_budget_tokenizer=evo_config.prompt_budget_tokenizer,
         )
 
         # Meta summarizer (create both sync and async versions)
@@ -2803,6 +2808,9 @@ class ShinkaEvolveRunner:
 
                     code_diff, meta_patch_data, success = patch_result
                     api_costs += meta_patch_data.get("api_costs", 0.0)
+                    self._record_prompt_budget(
+                        generation, attempt + 1, resample + 1, meta_patch_data, success
+                    )
 
                     if not success:
                         last_failure_stage = "proposal"
@@ -3046,6 +3054,43 @@ class ShinkaEvolveRunner:
             failure_reason=last_failure_reason,
         )
         return None
+
+    def _record_prompt_budget(
+        self,
+        generation: int,
+        novelty_attempt: int,
+        resample_attempt: int,
+        meta_patch_data: Dict[str, Any],
+        patch_ok: bool,
+    ) -> None:
+        """Append one row per prompt to <results_dir>/prompt_budget.jsonl.
+
+        Only with ``prompt_budget_enabled``. ``outcome`` is whether the model's reply
+        turned into an applicable patch; whether the resulting program is correct is
+        joined in later from programs.sqlite (analysis/shinka_prompt_budget_report.py).
+        """
+        report = (meta_patch_data or {}).get("prompt_budget")
+        if not report or not self.results_dir:
+            return
+        try:
+            row = {
+                "generation": generation,
+                "novelty_attempt": novelty_attempt,
+                "resample_attempt": resample_attempt,
+                "outcome": "patch_ok" if patch_ok else "patch_failed",
+                "error": None
+                if patch_ok
+                else str(
+                    meta_patch_data.get("last_error_msg")
+                    or meta_patch_data.get("error_attempt")
+                    or ""
+                )[:300],
+                **report,
+            }
+            with open(Path(self.results_dir) / "prompt_budget.jsonl", "a") as f:
+                f.write(json.dumps(row, default=str) + "\n")
+        except Exception:
+            logger.debug("Could not write prompt_budget.jsonl", exc_info=True)
 
     async def _save_patch_attempt_async(
         self,
@@ -3436,6 +3481,7 @@ class ShinkaEvolveRunner:
                 incorrect_program=incorrect_program,
                 ancestor_inspirations=ancestor_inspirations,
             )
+            budget_report = self.prompt_sampler.last_budget_report  # read before any await
 
             patch_type = str(patch_type)
 
@@ -3550,6 +3596,7 @@ class ShinkaEvolveRunner:
                         "novelty_attempt": novelty_attempt,
                         "resample_attempt": resample_attempt,
                         "patch_attempt": patch_attempt + 1,
+                        "prompt_budget": budget_report,
                         **llm_kwargs,  # Spread llm_kwargs like _run_patch_async
                         "llm_result": response.to_dict() if response else None,
                     }
@@ -3654,6 +3701,10 @@ class ShinkaEvolveRunner:
 
             # Restore original task_sys_msg
             self.prompt_sampler.task_sys_msg = original_task_sys_msg
+
+            # Read the budget decision NOW: sample() is synchronous, but other
+            # proposals share the sampler once we hit an ``await``.
+            budget_report = self.prompt_sampler.last_budget_report
 
             # Convert numpy string to regular Python string
             patch_type = str(patch_type)
@@ -3787,6 +3838,7 @@ class ShinkaEvolveRunner:
                         "novelty_attempt": novelty_attempt,
                         "resample_attempt": resample_attempt,
                         "patch_attempt": patch_attempt + 1,
+                        "prompt_budget": budget_report,
                         "system_prompt_id": current_prompt_id,  # Track evolved prompt
                         **llm_kwargs,
                         "llm_result": response.to_dict() if response else None,
@@ -3837,6 +3889,7 @@ class ShinkaEvolveRunner:
                 else None,
                 "error_attempt": "Max attempts reached without successful patch",
                 "last_error_msg": error_str if "error_str" in locals() else None,
+                "prompt_budget": budget_report,
                 "novelty_attempt": novelty_attempt,
                 "resample_attempt": resample_attempt,
                 "patch_attempt": self.evo_config.max_patch_attempts,

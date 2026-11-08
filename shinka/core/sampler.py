@@ -1,5 +1,12 @@
-from typing import List, Optional, Tuple, Literal
+import dataclasses
+from typing import Any, Dict, List, Optional, Tuple, Literal
 import numpy as np
+from shinka.core.prompt_budget import (
+    BudgetPlan,
+    HistoryEntry,
+    PromptBudgeter,
+    TokenCounter,
+)
 from shinka.database import Program
 from shinka.database.inspirations import InspirationContextBuilder
 from shinka.prompts import (
@@ -36,6 +43,11 @@ class PromptSampler:
         inspiration_sort_order: Literal[
             "ascending", "chronological", "none"
         ] = "ascending",
+        prompt_budget_enabled: bool = False,
+        prompt_budget_max_input_tokens: int = 13384,
+        prompt_budget_chars_per_token: float = 2.6,
+        prompt_budget_min_history_keep: int = 1,
+        prompt_budget_tokenizer: Optional[str] = None,
     ):
         if patch_types is None:
             patch_types = default_patch_types()
@@ -58,6 +70,30 @@ class PromptSampler:
         self.context_builder = InspirationContextBuilder(
             sort_order=inspiration_sort_order
         )
+
+        # Prompt budgeting (opt-in, see shinka/core/prompt_budget.py). When enabled,
+        # sample()/sample_fix() keep the input under the token budget by dropping
+        # the least valuable sections first. ``last_budget_report`` describes the
+        # most recent call; callers must read it right after the (synchronous)
+        # sample() call, before any ``await``.
+        self.last_budget_report: Optional[Dict[str, Any]] = None
+        self._budgeter: Optional[PromptBudgeter] = None
+        if prompt_budget_enabled:
+            self._budgeter = PromptBudgeter(
+                max_input_tokens=prompt_budget_max_input_tokens,
+                counter=TokenCounter(
+                    chars_per_token=prompt_budget_chars_per_token,
+                    tokenizer_path=prompt_budget_tokenizer,
+                ),
+                min_history_keep=prompt_budget_min_history_keep,
+            )
+            logger.info(
+                "Prompt budget ON: max_input_tokens=%d (%s)",
+                prompt_budget_max_input_tokens,
+                "exact tokenizer"
+                if self._budgeter.counter.exact
+                else f"~{prompt_budget_chars_per_token} chars/token estimate",
+            )
 
     def initial_program_prompt(self) -> Tuple[str, str]:
         """Generate the prompt for the initial program."""
@@ -133,80 +169,242 @@ class PromptSampler:
                 f"patch_type={patch_type}"
             )
 
-        # Add format instructions AFTER meta-recommendations
-        if patch_type == "diff":
-            sys_msg += DIFF_SYS_FORMAT
-        elif patch_type == "full":
+        # Format instructions are appended AFTER meta-recommendations (in _assemble).
+        # All randomness is drawn here, once, so that the prompt can be re-rendered
+        # at several budget levels deterministically.
+        full_format = None
+        if patch_type == "full":
             # Randomly sample from different full rewrite variants
             full_variant_idx = np.random.randint(0, len(FULL_SYS_FORMATS))
-            selected_format = FULL_SYS_FORMATS[full_variant_idx]
-            sys_msg += selected_format
-        elif patch_type == "cross":
-            sys_msg += CROSS_SYS_FORMAT
+            full_format = FULL_SYS_FORMATS[full_variant_idx]
 
         # Build sorted inspiration context (combines archive + top-k)
         sorted_inspirations = self.context_builder.build_context(
             archive_inspirations, top_k_inspirations
         )
 
-        if len(sorted_inspirations) > 0:
-            eval_history_msg = construct_eval_history_msg(
-                sorted_inspirations,
-                language=self.language,
-                include_text_feedback=self.use_text_feedback,
-            )
-        else:
-            eval_history_msg = ""
-
-        # Format text feedback section for current program
-        text_feedback_section = ""
-        if self.use_text_feedback:
-            text_feedback_section = "\n" + format_text_feedback_section(
-                parent.text_feedback
-            )
-
-        if patch_type == "diff":
-            iter_msg = DIFF_ITER_MSG.format(
-                language=self.language,
-                code_content=parent.code,
-                performance_metrics=perf_str(
-                    parent.combined_score, parent.public_metrics
-                ),
-                text_feedback_section=text_feedback_section,
-            )
-        elif patch_type == "full":
-            iter_msg = FULL_ITER_MSG.format(
-                language=self.language,
-                code_content=parent.code,
-                performance_metrics=perf_str(
-                    parent.combined_score, parent.public_metrics
-                ),
-                text_feedback_section=text_feedback_section,
-            )
-        elif patch_type == "cross":
-            iter_msg = CROSS_ITER_MSG.format(
-                language=self.language,
-                code_content=parent.code,
-                performance_metrics=perf_str(
-                    parent.combined_score, parent.public_metrics
-                ),
-                text_feedback_section=text_feedback_section,
-            )
-            iter_msg += "\n\n" + get_cross_component(
+        cross_component = ""
+        if patch_type == "cross":
+            cross_component = get_cross_component(
                 archive_inspirations,
                 top_k_inspirations,
                 language=self.language,
             )
-        elif patch_type == "paper":
+
+        def render(plan: BudgetPlan) -> Dict[str, str]:
+            sys_out, user_out, final_type = self._assemble(
+                base_sys=sys_msg,
+                patch_type=str(patch_type),
+                full_format=full_format,
+                parent=parent,
+                inspirations=sorted_inspirations,
+                plan=plan,
+                cross_component=cross_component,
+            )
+            return {"system": sys_out, "user": user_out, "patch_type": final_type}
+
+        prompt = self._fit_prompt(
+            render,
+            history=[
+                HistoryEntry("inspiration", self._age(p), i, p)
+                for i, p in enumerate(sorted_inspirations)
+            ],
+            parent=parent,
+            has_error=bool(self.use_text_feedback and parent.text_feedback),
+            initial_patch_type=str(patch_type),
+            # Crossover needs the full code of the inspirations, a one-liner is useless.
+            allow_compact=patch_type != "cross",
+        )
+        return prompt["system"], prompt["user"], prompt["patch_type"]
+
+    # ------------------------------------------------------------------
+    # Prompt assembly / budgeting
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _age(program: Program) -> float:
+        return float(program.generation or 0)
+
+    def _fit_prompt(
+        self,
+        render,
+        history: List[HistoryEntry],
+        parent: Program,
+        has_error: bool,
+        initial_patch_type: str,
+        allow_compact: bool = True,
+    ) -> Dict[str, str]:
+        """Render at full detail, or degrade until it fits the token budget."""
+        self.last_budget_report = None
+        if self._budgeter is None:
+            full = BudgetPlan(history=list(history), include_last_error=True)
+            return render(full)
+
+        result = self._budgeter.fit(
+            render,
+            history,
+            has_error=has_error,
+            program_chars=len(parent.code or ""),
+            allow_compact=allow_compact,
+        )
+        report = result["report"]
+        report["patch_type_initial"] = initial_patch_type
+        report["patch_type_final"] = result["prompt"]["patch_type"]
+        self.last_budget_report = report
+        if report["action"] != "full":
+            logger.info(
+                "Prompt budget: %s (~%d -> ~%d tokens, budget %d, history %d/%d kept, "
+                "patch type %s -> %s)",
+                report["action"],
+                report["tokens_full"],
+                report["tokens_final"],
+                report["budget_tokens"],
+                report["history_kept"],
+                report["history_total"],
+                initial_patch_type,
+                report["patch_type_final"],
+            )
+        return result["prompt"]
+
+    @staticmethod
+    def _one_line_summary(program: Program, max_chars: int = 200) -> str:
+        """One line describing a program: the edit that made it, else its first comment."""
+        meta = program.metadata or {}
+        text = ""
+        name = meta.get("patch_name")
+        desc = meta.get("patch_description")
+        if isinstance(desc, str) and desc.strip():
+            text = desc.strip().splitlines()[0]
+            if isinstance(name, str) and name.strip():
+                text = f"{name.strip()}: {text}"
+        elif isinstance(name, str) and name.strip():
+            text = name.strip()
+        if not text:
+            for raw in (program.code or "").splitlines():
+                line = raw.strip().strip("\"'#").strip()
+                if len(line) > 15 and not line.startswith(("import ", "from ")):
+                    text = line
+                    break
+        n_lines = (program.code or "").count("\n") + 1
+        text = f"{text} ({n_lines} lines)" if text else f"{n_lines}-line program"
+        return text if len(text) <= max_chars else text[: max_chars - 3] + "..."
+
+    def _compact_history_msg(self, programs: List[Program], correct: bool = True) -> str:
+        """Same information as construct_eval_history_msg, one line per program."""
+        if correct:
+            out = (
+                "Here are the performance metrics of a set of previously "
+                "implemented programs (code omitted to save space):\n\n"
+            )
+        else:
+            out = (
+                "Here is a summary of a set of previously implemented but "
+                "incorrect programs (code omitted to save space):\n\n"
+            )
+        for prog in programs:
+            if correct:
+                perf = perf_str(prog.combined_score, prog.public_metrics).replace(
+                    "\n", "; "
+                )
+            else:
+                perf = "incorrect, does not pass validation"
+            out += (
+                f"- Generation {prog.generation}: {perf}. "
+                f"{self._one_line_summary(prog)}\n"
+            )
+        return out + "\n"
+
+    @staticmethod
+    def _truncate_code(program: Program, char_limit: Optional[int]) -> str:
+        """Code shown to the model, cut at a line boundary if ``char_limit`` is set.
+
+        Only the displayed text is cut: patches are applied to the real parent code.
+        """
+        code = program.code or ""
+        if char_limit is None or len(code) <= char_limit:
+            return code
+        head = code[:char_limit]
+        if "\n" in head:
+            head = head[: head.rindex("\n")]  # whole lines only
+        omitted = code.count("\n") - head.count("\n")
+        return head + (
+            f"\n# ... [{omitted} more lines omitted to fit the context window; "
+            "only quote the code shown above in SEARCH blocks] ..."
+        )
+
+    def _assemble(
+        self,
+        base_sys: str,
+        patch_type: str,
+        full_format: Optional[str],
+        parent: Program,
+        inspirations: List[Program],
+        plan: BudgetPlan,
+        cross_component: str,
+    ) -> Tuple[str, str, str]:
+        """Deterministically build (system, user, final_patch_type) for ``plan``.
+
+        With a full plan this is exactly the original sample() output. Under budget
+        pressure two patch-type downgrades keep the prompt coherent:
+          * a truncated program cannot be rewritten (full/cross) -> diff
+          * crossover at the bare-minimum level (instructions + program only) -> diff
+        """
+        final_type = patch_type
+        if final_type in ("full", "cross") and plan.program_char_limit is not None:
+            final_type = "diff"
+        if final_type == "cross" and not plan.include_last_error:
+            # Crossover keeps its (single) crossover inspiration until the bare-minimum
+            # level, i.e. it survives "drop all history"; there it falls back to a diff.
+            final_type = "diff"
+
+        kept = {id(e.payload) for e in plan.history}
+        shown = [p for p in inspirations if id(p) in kept]
+
+        sys_msg = base_sys
+        if final_type == "diff":
+            sys_msg += DIFF_SYS_FORMAT
+        elif final_type == "full":
+            sys_msg += full_format
+        elif final_type == "cross":
+            sys_msg += CROSS_SYS_FORMAT
+
+        if shown:
+            if plan.compact_history:
+                eval_history_msg = self._compact_history_msg(shown)
+            else:
+                eval_history_msg = construct_eval_history_msg(
+                    shown,
+                    language=self.language,
+                    include_text_feedback=self.use_text_feedback,
+                )
+        else:
+            eval_history_msg = ""
+
+        text_feedback_section = ""
+        if self.use_text_feedback and plan.include_last_error:
+            text_feedback_section = "\n" + format_text_feedback_section(
+                parent.text_feedback
+            )
+
+        fmt = dict(
+            language=self.language,
+            code_content=self._truncate_code(parent, plan.program_char_limit),
+            performance_metrics=perf_str(parent.combined_score, parent.public_metrics),
+            text_feedback_section=text_feedback_section,
+        )
+        if final_type == "diff":
+            iter_msg = DIFF_ITER_MSG.format(**fmt)
+        elif final_type == "full":
+            iter_msg = FULL_ITER_MSG.format(**fmt)
+        elif final_type == "cross":
+            iter_msg = CROSS_ITER_MSG.format(**fmt)
+            iter_msg += "\n\n" + cross_component
+        elif final_type == "paper":
             raise NotImplementedError("Paper edit not implemented.")
         else:
-            raise ValueError(f"Invalid patch type: {patch_type}")
+            raise ValueError(f"Invalid patch type: {final_type}")
 
-        return (
-            sys_msg,
-            eval_history_msg + "\n" + iter_msg,
-            patch_type,
-        )
+        return sys_msg, eval_history_msg + "\n" + iter_msg, final_type
 
     def sample_fix(
         self,
@@ -235,23 +433,7 @@ class PromptSampler:
 
         sys_msg += FIX_SYS_FORMAT.format(language=self.language)
 
-        # Build eval history from ancestor inspirations (already chronological)
-        if ancestor_inspirations and len(ancestor_inspirations) > 0:
-            eval_history_msg = construct_eval_history_msg(
-                ancestor_inspirations,
-                language=self.language,
-                include_text_feedback=self.use_text_feedback,
-                correct=False,
-            )
-        else:
-            eval_history_msg = ""
-
-        # Format text feedback section
-        text_feedback_section = ""
-        if self.use_text_feedback and incorrect_program.text_feedback:
-            text_feedback_section = "\n" + format_text_feedback_section(
-                incorrect_program.text_feedback
-            )
+        ancestors = list(ancestor_inspirations or [])
 
         # Extract stdout/stderr from metadata if available
         metadata = incorrect_program.metadata or {}
@@ -263,11 +445,55 @@ class PromptSampler:
             stderr_log=stderr_log,
         )
 
-        iter_msg = FIX_ITER_MSG.format(
-            language=self.language,
-            code_content=incorrect_program.code,
-            text_feedback_section=text_feedback_section,
-            error_output_section=error_output_section,
+        def render(plan: BudgetPlan) -> Dict[str, str]:
+            # Ancestors arrive chronologically (oldest first); keep that order.
+            kept = {id(e.payload) for e in plan.history}
+            shown = [p for p in ancestors if id(p) in kept]
+            if not shown:
+                eval_history_msg = ""
+            elif plan.compact_history:
+                eval_history_msg = self._compact_history_msg(shown, correct=False)
+            else:
+                eval_history_msg = construct_eval_history_msg(
+                    shown,
+                    language=self.language,
+                    include_text_feedback=self.use_text_feedback,
+                    correct=False,
+                )
+
+            # last_error for a fix prompt = evaluator feedback + captured stdout/stderr
+            text_feedback_section = ""
+            err_section = ""
+            if plan.include_last_error:
+                if self.use_text_feedback and incorrect_program.text_feedback:
+                    text_feedback_section = "\n" + format_text_feedback_section(
+                        incorrect_program.text_feedback
+                    )
+                err_section = error_output_section
+
+            iter_msg = FIX_ITER_MSG.format(
+                language=self.language,
+                code_content=self._truncate_code(
+                    incorrect_program, plan.program_char_limit
+                ),
+                text_feedback_section=text_feedback_section,
+                error_output_section=err_section,
+            )
+            user_out = eval_history_msg + "\n" + iter_msg if eval_history_msg else iter_msg
+            return {"system": sys_msg, "user": user_out, "patch_type": "fix"}
+
+        prompt = self._fit_prompt(
+            render,
+            history=[
+                HistoryEntry("ancestor", self._age(p), i, p)
+                for i, p in enumerate(ancestors)
+            ],
+            parent=incorrect_program,
+            has_error=bool(
+                error_output_section or
+                (self.use_text_feedback and incorrect_program.text_feedback)
+            ),
+            initial_patch_type="fix",
         )
 
         patch_type = "fix"
@@ -275,11 +501,11 @@ class PromptSampler:
             f"Generated FIX prompt for incorrect program "
             f"(Gen: {incorrect_program.generation}, "
             f"Score: {incorrect_program.combined_score or 0.0:.4f}, "
-            f"Ancestors: {len(ancestor_inspirations or [])})"
+            f"Ancestors: {len(ancestors)})"
         )
 
         return (
-            sys_msg,
-            eval_history_msg + "\n" + iter_msg if eval_history_msg else iter_msg,
+            prompt["system"],
+            prompt["user"],
             patch_type,
         )

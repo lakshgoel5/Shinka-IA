@@ -47,6 +47,15 @@ def parse_args() -> argparse.Namespace:
                    help="results dir (default outputs/shinka/<problem>_baseline)")
     p.add_argument("--api-base", default=None, help="override llm.api_base from the config")
     p.add_argument("--config", default=str(DEFAULT_CONFIG))
+    p.add_argument("--prompt-budget", action="store_true",
+                   help="experiment: keep the input prompt under a token budget by dropping "
+                        "the least valuable sections first (old inspirations -> compact "
+                        "inspirations -> feedback only -> bare minimum -> truncated program). "
+                        "Off by default; decisions go to <output>/prompt_budget.jsonl")
+    p.add_argument("--prompt-budget-input-tokens", type=int, default=None,
+                   help="input-token budget for --prompt-budget (default 13384 = 16384 "
+                        "context - 3000 for the reply). Lower it to test whether SHORTER "
+                        "prompts raise the valid rate")
     p.add_argument("--export-best-only", action="store_true",
                    help="only write best/ from an existing DB, do not run")
     return p.parse_args()
@@ -124,6 +133,13 @@ def main() -> None:
         llm_kwargs={"temperatures": [float(llm["temperature"])],
                     "max_tokens": int(llm["max_tokens"])},
     )
+    if args.prompt_budget:
+        # Same switch for every task; shinka_config.yaml stays untouched.
+        evo_kwargs["prompt_budget_enabled"] = True
+        if args.prompt_budget_input_tokens:
+            evo_kwargs["prompt_budget_max_input_tokens"] = args.prompt_budget_input_tokens
+        print("Prompt budget ON: input <= "
+              f"{evo_kwargs.get('prompt_budget_max_input_tokens', 13384)} tokens")
     evo_config = EvolutionConfig(**evo_kwargs)
 
     db_kwargs = dict(cfg["db_config"])
