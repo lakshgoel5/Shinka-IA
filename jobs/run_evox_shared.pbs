@@ -23,6 +23,8 @@
 #   qsub -v PROBLEM=circle_packing_rect jobs/run_evox_shared.pbs         # 10h default
 #
 # Optional extra -v vars: CHECKPOINT=<dir> ITERS=<n> OUTPUT=<dir>
+# Prompt-budget experiment: PROMPT_BUDGET=1 [BUDGET_TOKENS=<n>]  (default output dir becomes
+#   outputs/evox/<task>_budget so the baseline run is never overwritten)
 set -euo pipefail
 
 : "${PROBLEM:?Pass -v PROBLEM=<task_name>, e.g. -v PROBLEM=prism}"
@@ -32,7 +34,8 @@ ROOT="$PROJ/COL870_Research"
 PY="$ROOT/.venv/bin/python"
 LOG="$PROJ/jobs/logs"
 ENDPOINT_FILE="$PROJ/jobs/vllm_endpoint.txt"
-OUT="${OUTPUT:-$ROOT/outputs/evox/${PROBLEM}_baseline}"
+SUFFIX=baseline; [ -n "${PROMPT_BUDGET:-}" ] && SUFFIX=budget
+OUT="${OUTPUT:-$ROOT/outputs/evox/${PROBLEM}_${SUFFIX}}"
 cd "$ROOT"
 mkdir -p "$LOG"
 
@@ -62,5 +65,7 @@ export PYTHONUNBUFFERED=1 EVAL_PARALLEL=8
 ARGS=("$PROBLEM" --output "$OUT" --api-base "$API_BASE")
 [ -n "${ITERS:-}" ] && ARGS+=(--iterations "$ITERS")
 [ -n "${CHECKPOINT:-}" ] && ARGS+=(--checkpoint "$CHECKPOINT")
+[ -n "${PROMPT_BUDGET:-}" ] && ARGS+=(--prompt-budget)
+[ -n "${BUDGET_TOKENS:-}" ] && ARGS+=(--prompt-budget-input-tokens "$BUDGET_TOKENS")
 
 "$PY" run_skydiscover.py "${ARGS[@]}"
