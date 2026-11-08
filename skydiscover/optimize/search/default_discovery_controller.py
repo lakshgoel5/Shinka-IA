@@ -7,6 +7,7 @@ Subclasses only need to override ``run_discovery`` to change orchestration
 """
 
 import asyncio
+import json
 import logging
 import multiprocessing as mp
 import os
@@ -507,6 +508,7 @@ class DiscoveryController:
                     context_programs=context_programs_dict,
                     failed_attempts=failed_attempts,
                 )
+                budget_report = getattr(self.context_builder, "last_budget_report", None)
 
                 if failed_attempts:
                     logger.debug(
@@ -554,6 +556,9 @@ class DiscoveryController:
                     llm_generation_time = time.time() - llm_start
                 except Exception as e:
                     logger.error(f"LLM generation failed: {e}")
+                    self._record_prompt_budget(
+                        iteration, retry + 1, budget_report, "llm_error", error=str(e)[:300]
+                    )
                     return SerializableResult(
                         error=f"LLM generation failed: {str(e)}",
                         iteration=iteration,
@@ -586,6 +591,14 @@ class DiscoveryController:
                         child_solution = None
 
                 if parse_error:
+                    self._record_prompt_budget(
+                        iteration,
+                        retry + 1,
+                        budget_report,
+                        "parse_error",
+                        error=parse_error,
+                        response_tokens_est=len(llm_response or "") // 3,
+                    )
                     failed_attempts.append(
                         {
                             "solution": child_solution or "",
@@ -665,6 +678,9 @@ class DiscoveryController:
                         child_solution,
                     )
 
+                    self._record_prompt_budget(
+                        iteration, retry + 1, budget_report, "eval_error", error=str(error_msg)[:300]
+                    )
                     failed_attempts.append(
                         {
                             "solution": child_solution,
@@ -718,6 +734,15 @@ class DiscoveryController:
             extra_meta = {}
             if image_path:
                 extra_meta["image_path"] = image_path
+            if budget_report:
+                extra_meta["prompt_budget"] = budget_report
+                self._record_prompt_budget(
+                    iteration,
+                    retry + 1,
+                    budget_report,
+                    "valid",
+                    score=(child_metrics or {}).get("combined_score"),
+                )
             child_program = self._create_child_program(
                 child_id=child_id,
                 child_solution=child_solution,
@@ -752,6 +777,30 @@ class DiscoveryController:
     # ------------------------------------------------------------------
     # Prompt / parsing / program creation helpers
     # ------------------------------------------------------------------
+
+    def _record_prompt_budget(
+        self,
+        iteration: int,
+        attempt: int,
+        report: Optional[Dict[str, Any]],
+        outcome: str,
+        **extra: Any,
+    ) -> None:
+        """Append one line per LLM attempt to <output_dir>/prompt_budget.jsonl.
+
+        Only active with ``prompt.prompt_budget_enabled``. Joins the budget action
+        (full / partial_history / ...) with what the attempt turned into, so valid
+        rate can be computed per action.
+        """
+        if not report or not self.output_dir:
+            return
+        try:
+            os.makedirs(self.output_dir, exist_ok=True)
+            row = {"iteration": iteration, "attempt": attempt, "outcome": outcome, **report, **extra}
+            with open(os.path.join(self.output_dir, "prompt_budget.jsonl"), "a") as f:
+                f.write(json.dumps(row, default=str) + "\n")
+        except Exception:
+            logger.debug("Could not write prompt_budget.jsonl", exc_info=True)
 
     def _build_prompt(
         self,

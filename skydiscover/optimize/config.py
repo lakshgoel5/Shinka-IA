@@ -128,6 +128,24 @@ class ContextBuilderConfig:
 
     suggest_simplification_after_chars: Optional[int] = 500
 
+    # Prompt budgeting (see context_builder/prompt_budget.py). Off by default so
+    # baseline runs are unchanged. When on, the input prompt is kept under
+    # ``max_input_tokens`` (or context_limit - reserved_output_tokens) by dropping
+    # the least valuable sections first.
+    prompt_budget_enabled: bool = False
+    prompt_budget_context_limit: int = 16384  # vLLM max_model_len (input + output)
+    prompt_budget_reserved_output_tokens: int = 3000  # head-room kept for the reply
+    prompt_budget_max_input_tokens: Optional[int] = None  # overrides limit - reserved
+    prompt_budget_chars_per_token: float = 2.6  # conservative for Qwen on code
+    prompt_budget_min_history_keep: int = 1  # newest entries kept by partial_history
+    prompt_budget_tokenizer: Optional[str] = None  # HF tokenizer path for exact counts
+
+    @property
+    def prompt_budget_input_tokens(self) -> int:
+        if self.prompt_budget_max_input_tokens:
+            return int(self.prompt_budget_max_input_tokens)
+        return int(self.prompt_budget_context_limit - self.prompt_budget_reserved_output_tokens)
+
 
 # ═══════════════════════════════════════════════════════════════════════
 # 2. Solution Generator — produces candidates via LLM calls (llm/)

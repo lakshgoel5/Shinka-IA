@@ -70,6 +70,26 @@ def parse_args() -> argparse.Namespace:
             "from checkpoint_250, pass --iterations 250."
         ),
     )
+    parser.add_argument(
+        "--prompt-budget",
+        action="store_true",
+        help=(
+            "Experiment: keep the input prompt under a token budget by dropping the "
+            "least valuable sections first (old history -> compact history -> error "
+            "only -> bare minimum -> truncated program). Off by default. Decisions are "
+            "logged to <output>/prompt_budget.jsonl."
+        ),
+    )
+    parser.add_argument(
+        "--prompt-budget-input-tokens",
+        type=int,
+        default=None,
+        help=(
+            "Input-token budget for --prompt-budget (default: 16384 context - 3000 "
+            "reserved for the reply = 13384). Lower it to test whether SHORTER prompts "
+            "raise the valid rate."
+        ),
+    )
     return parser.parse_args()
 
 
@@ -79,6 +99,8 @@ async def run(
     output: Path | None,
     checkpoint: Path | None,
     api_base: str | None,
+    prompt_budget: bool = False,
+    prompt_budget_input_tokens: int | None = None,
 ) -> int:
     problem_dir = PROBLEMS_ROOT / problem
     config = load_config(problem_dir / "config.yaml")
@@ -87,6 +109,16 @@ async def run(
     system_prompt = (problem_dir / "prompt.txt").read_text(encoding="utf-8")
     config.context_builder.system_message = system_prompt
     config.llm.update_model_params({"system_message": system_prompt}, overwrite=True)
+
+    if prompt_budget:
+        # Same switch for every task (config.yaml files stay untouched).
+        config.context_builder.prompt_budget_enabled = True
+        if prompt_budget_input_tokens:
+            config.context_builder.prompt_budget_max_input_tokens = prompt_budget_input_tokens
+        print(
+            "Prompt budget ON: input <= "
+            f"{config.context_builder.prompt_budget_input_tokens} tokens"
+        )
 
     if api_base:
         # Same override for every task; config.yaml files are untouched —
@@ -124,7 +156,15 @@ async def run(
 def main() -> int:
     args = parse_args()
     return asyncio.run(
-        run(args.problem, args.iterations, args.output, args.checkpoint, args.api_base)
+        run(
+            args.problem,
+            args.iterations,
+            args.output,
+            args.checkpoint,
+            args.api_base,
+            args.prompt_budget,
+            args.prompt_budget_input_tokens,
+        )
     )
 
 

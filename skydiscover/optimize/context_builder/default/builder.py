@@ -21,12 +21,19 @@ Each section is formatted by a dedicated helper (_format_metrics,
 _format_previous_attempts, _format_other_context_programs, _format_current_program).
 """
 
+import dataclasses
 import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 from skydiscover.optimize.config import Config
 from skydiscover.optimize.context_builder.base import ContextBuilder
+from skydiscover.optimize.context_builder.prompt_budget import (
+    BudgetPlan,
+    HistoryEntry,
+    PromptBudgeter,
+    TokenCounter,
+)
 from skydiscover.optimize.context_builder.utils import TemplateManager, format_artifacts, prog_attr
 from skydiscover.optimize.search.base_database import Program
 
@@ -50,6 +57,27 @@ class DefaultContextBuilder(ContextBuilder):
         self.system_template_override = None
         self.user_template_override = None
         self.template_manager = TemplateManager(_TEMPLATES_DIR, self.context_config.template_dir)
+
+        # Prompt budgeting (opt-in). ``last_budget_report`` describes the most recent
+        # build_prompt() call; the controller reads it right after the call.
+        self.last_budget_report: Optional[Dict[str, Any]] = None
+        self._budgeter: Optional[PromptBudgeter] = None
+        if getattr(self.context_config, "prompt_budget_enabled", False):
+            cc = self.context_config
+            self._budgeter = PromptBudgeter(
+                max_input_tokens=cc.prompt_budget_input_tokens,
+                counter=TokenCounter(
+                    chars_per_token=cc.prompt_budget_chars_per_token,
+                    tokenizer_path=cc.prompt_budget_tokenizer,
+                ),
+                min_history_keep=cc.prompt_budget_min_history_keep,
+            )
+            logger.info(
+                "Prompt budget ON: max_input_tokens=%d (%s)",
+                self._budgeter.max_input_tokens,
+                "exact tokenizer" if self._budgeter.counter.exact else
+                f"~{cc.prompt_budget_chars_per_token} chars/token estimate",
+            )
 
     def set_templates(
         self, system_template: Optional[str] = None, user_template: Optional[str] = None
@@ -82,9 +110,34 @@ class DefaultContextBuilder(ContextBuilder):
 
         Returns:
             {"system": str, "user": str} ready for LLM.generate().
+
+        With ``prompt.prompt_budget_enabled`` the prompt is additionally kept under
+        the input-token budget (see ``prompt_budget.py``); the decision is left in
+        ``self.last_budget_report``. Otherwise the prompt is built exactly as before.
         """
         context = context or {}
+        self.last_budget_report = None
+        if self._budgeter is None:
+            return self._render_prompt(current_program, context, **kwargs)
+        return self._build_budgeted_prompt(current_program, context, **kwargs)
 
+    def _render_prompt(
+        self,
+        current_program: Union[Program, Dict[str, Program]],
+        context: Dict[str, Any],
+        *,
+        compact_history: bool = False,
+        program_char_limit: Optional[int] = None,
+        history_omitted: bool = False,
+        **kwargs: Any,
+    ) -> Dict[str, str]:
+        """Render the prompt from ``context``.
+
+        The keyword-only arguments are only used by the prompt budgeter:
+        compact_history      -- one-liners instead of full programs / failed attempts
+        program_char_limit   -- truncate the current program to this many chars
+        history_omitted      -- say so instead of "No previous attempts yet."
+        """
         # EXPERIENCES: information needed from the database
         program_metrics = context.get("program_metrics", {})
         other_context_programs = context.get("other_context_programs", {})
@@ -96,11 +149,17 @@ class DefaultContextBuilder(ContextBuilder):
 
         # Format experiences
         metrics_str = self._format_metrics(program_metrics)
-        previous_attempts_section = self._format_previous_attempts(previous_programs)
-        other_context_section = self._format_other_context_programs(
-            other_context_programs, language
+        previous_attempts_section = self._format_previous_attempts(
+            context.get("shown_previous_programs", previous_programs)
         )
-        current_program_section = self._format_current_program(current_program, language)
+        if history_omitted and not context.get("shown_previous_programs", previous_programs):
+            previous_attempts_section = "Previous attempts omitted to fit the context window."
+        other_context_section = self._format_other_context_programs(
+            other_context_programs, language, compact=compact_history
+        )
+        current_program_section = self._format_current_program(
+            self._truncate_current_program(current_program, program_char_limit), language
+        )
         has_current_program = bool(current_program_section)
 
         if isinstance(current_program, dict) and current_program:
@@ -114,7 +173,9 @@ class DefaultContextBuilder(ContextBuilder):
         )
 
         if context.get("errors"):
-            other_context_section += self._format_failed_attempts(context["errors"], language)
+            other_context_section += self._format_failed_attempts(
+                context["errors"], language, compact=compact_history
+            )
 
         evaluator_timeout = getattr(self.config.evaluator, "timeout", None)
         timeout_warning = (
@@ -140,6 +201,163 @@ class DefaultContextBuilder(ContextBuilder):
         )
 
         return {"system": self._get_system_message(), "user": user_message}
+
+    # ------------------------------------------------------------------
+    # Prompt budgeting
+    # ------------------------------------------------------------------
+
+    def _build_budgeted_prompt(
+        self,
+        current_program: Union[Program, Dict[str, Program]],
+        context: Dict[str, Any],
+        **kwargs: Any,
+    ) -> Dict[str, str]:
+        """Build the prompt, degrading it level by level until it fits the budget.
+
+        Sections and their priority (kept longest first):
+          system_instructions  system message + template format rules (never dropped)
+          current_program      parent code, metrics, evaluator feedback
+          last_error           most recent failed attempt of this iteration
+          history_entries      inspiration programs, top previous attempts and the
+                               older failed attempts; dropped oldest first
+        """
+        parent = (
+            list(current_program.values())[0]
+            if isinstance(current_program, dict) and current_program
+            else current_program
+        )
+
+        errors = list(context.get("errors") or [])
+        last_error = errors[-1:]  # most recent failure
+        older_errors = errors[:-1]
+
+        # ---- collect history entries (each one is independently droppable) ----
+        entries: List[HistoryEntry] = []
+        seq = 0
+        other = context.get("other_context_programs") or {}
+        groups = other.items() if isinstance(other, dict) else [("", other)]
+        for label, programs in groups:
+            for program in programs or []:
+                if program is None:
+                    continue
+                entries.append(
+                    HistoryEntry(
+                        "context_program",
+                        float(prog_attr(program, "iteration_found", 0) or 0),
+                        seq,
+                        program,
+                        label,
+                    )
+                )
+                seq += 1
+
+        previous_programs = context.get("previous_programs") or []
+        shown_previous = sorted(
+            previous_programs,
+            key=lambda p: prog_attr(p, "metrics", {}).get("combined_score", 0.0),
+            reverse=True,
+        )[:3]
+        for program in shown_previous:
+            entries.append(
+                HistoryEntry(
+                    "previous_attempt",
+                    float(prog_attr(program, "iteration_found", 0) or 0),
+                    seq,
+                    program,
+                )
+            )
+            seq += 1
+
+        newest = max([e.age for e in entries], default=0.0) + 1.0
+        for attempt in older_errors:
+            n = attempt.get("metadata", {}).get("attempt_number", seq)
+            entries.append(HistoryEntry("failed_attempt", newest, seq, attempt, str(n)))
+            seq += 1
+
+        def render(plan: BudgetPlan) -> Dict[str, str]:
+            # The same Program can be both an inspiration and a previous attempt, so
+            # membership is tracked per kind.
+            kept = {(e.kind, id(e.payload)) for e in plan.history}
+            # Rebuild the context keeping the original order within each group.
+            if isinstance(other, dict):
+                kept_other = {
+                    label: [p for p in (programs or []) if ("context_program", id(p)) in kept]
+                    for label, programs in other.items()
+                }
+            else:
+                kept_other = [p for p in other if ("context_program", id(p)) in kept]
+            shown_prev = [p for p in shown_previous if ("previous_attempt", id(p)) in kept]
+            shown_errors = [a for a in older_errors if ("failed_attempt", id(a)) in kept]
+            if plan.include_last_error:
+                shown_errors = shown_errors + last_error
+            ctx = dict(context)
+            ctx["other_context_programs"] = kept_other
+            ctx["shown_previous_programs"] = shown_prev
+            ctx["errors"] = shown_errors
+            return self._render_prompt(
+                current_program,
+                ctx,
+                compact_history=plan.compact_history,
+                program_char_limit=plan.program_char_limit,
+                history_omitted=len(plan.history) < len(entries) and not plan.compact_history,
+                **kwargs,
+            )
+
+        result = self._budgeter.fit(
+            render,
+            entries,
+            has_error=bool(last_error),
+            program_chars=len(prog_attr(parent, "solution") or ""),
+        )
+        report = result["report"]
+        report["history_by_kind"] = {
+            k: sum(1 for e in entries if e.kind == k)
+            for k in ("context_program", "previous_attempt", "failed_attempt")
+        }
+        self.last_budget_report = report
+        if report["action"] != "full":
+            logger.info(
+                "Prompt budget: %s (~%d -> ~%d tokens, budget %d, history %d/%d kept)",
+                report["action"],
+                report["tokens_full"],
+                report["tokens_final"],
+                report["budget_tokens"],
+                report["history_kept"],
+                report["history_total"],
+            )
+        return result["prompt"]
+
+    @staticmethod
+    def _truncate_current_program(
+        current_program: Union[Program, Dict[str, Program]], char_limit: Optional[int]
+    ):
+        """Return the current program with its code cut to ``char_limit`` chars.
+
+        Only the text shown to the model is cut: diffs are applied to the real,
+        untruncated parent, so SEARCH blocks that quote the visible part still match.
+        """
+        if char_limit is None or not current_program:
+            return current_program
+
+        def cut(program):
+            solution = prog_attr(program, "solution") or ""
+            if len(solution) <= char_limit:
+                return program
+            head = solution[:char_limit]
+            if "\n" in head:
+                head = head[: head.rindex("\n")]  # whole lines only
+            omitted = solution.count("\n") - head.count("\n")
+            head += (
+                f"\n# ... [{omitted} more lines of the program omitted to fit the context "
+                "window; only quote the code shown above in SEARCH blocks] ..."
+            )
+            if isinstance(program, dict):
+                return {**program, "solution": head}
+            return dataclasses.replace(program, solution=head)
+
+        if isinstance(current_program, dict):
+            return {k: cut(v) for k, v in current_program.items()}
+        return cut(current_program)
 
     def _select_template_key(
         self, language: str, diff_based: bool, has_current_program: bool = True
@@ -299,8 +517,27 @@ class DefaultContextBuilder(ContextBuilder):
 
         return "\n".join(f"- {area}" for area in improvement_areas)
 
+    @staticmethod
+    def _one_line_summary(program: Any, max_chars: int = 200) -> str:
+        """One line describing a program: what changed, else its docstring, else its size."""
+        metadata = prog_attr(program, "metadata", {}) or {}
+        changes = metadata.get("changes")
+        text = ""
+        if isinstance(changes, str) and changes.strip() and changes.strip() != "Unknown changes":
+            text = changes.strip().splitlines()[0]
+        if not text:
+            solution = prog_attr(program, "solution") or ""
+            for raw in solution.splitlines():
+                line = raw.strip().strip('"\'#').strip()
+                if len(line) > 15 and not line.startswith(("import ", "from ")):
+                    text = line
+                    break
+            n_lines = solution.count("\n") + 1
+            text = f"{text} ({n_lines} lines)" if text else f"{n_lines}-line program"
+        return text if len(text) <= max_chars else text[: max_chars - 3] + "..."
+
     def _format_single_context_program(
-        self, program: Program, index: int, language: str, lines: list
+        self, program: Program, index: int, language: str, lines: list, compact: bool = False
     ) -> None:
         """Append one context program's header, metrics, and code to lines."""
         if program is None:
@@ -308,6 +545,16 @@ class DefaultContextBuilder(ContextBuilder):
 
         solution = prog_attr(program, "solution")
         metrics = prog_attr(program, "metrics", {})
+
+        if compact:
+            combined = metrics.get("combined_score") if metrics else None
+            score = (
+                f" (combined_score: {combined:.4f})"
+                if isinstance(combined, (int, float))
+                else ""
+            )
+            lines.append(f"- Program {index}{score}: {self._one_line_summary(program)}\n")
+            return
 
         combined = metrics.get("combined_score") if metrics else None
         if combined is not None and isinstance(combined, (int, float)):
@@ -338,8 +585,12 @@ class DefaultContextBuilder(ContextBuilder):
         self,
         other_context_programs: Union[List[Program], Dict[str, List[Program]]],
         language: str,
+        compact: bool = False,
     ) -> str:
-        """Format all context programs, grouped by key when dict-wrapped."""
+        """Format all context programs, grouped by key when dict-wrapped.
+
+        ``compact`` renders one line per program instead of its full code.
+        """
         if not other_context_programs:
             return ""
 
@@ -353,23 +604,27 @@ class DefaultContextBuilder(ContextBuilder):
                     "These programs represent diverse approaches and creative solutions that may be relevant to the current task:\n\n"
                 )
                 for i, program in enumerate(programs, start=1):
-                    self._format_single_context_program(program, i, language, lines)
+                    self._format_single_context_program(program, i, language, lines, compact)
         else:
             lines.append(
                 "These programs represent diverse approaches and creative solutions that may inspire new ideas:\n"
             )
             for i, program in enumerate(other_context_programs, start=1):
-                self._format_single_context_program(program, i, language, lines)
+                self._format_single_context_program(program, i, language, lines, compact)
 
         return "".join(lines)
 
-    def _format_failed_attempts(self, errors: list, language: str) -> str:
-        """Format failed retry attempts for the prompt."""
+    def _format_failed_attempts(self, errors: list, language: str, compact: bool = False) -> str:
+        """Format failed retry attempts for the prompt (``compact``: error line only)."""
         lines = ["\n## ❌ Previous Failed Attempts (this retry):\n"]
         lines.append("The following attempts failed. Avoid these errors:\n\n")
         for attempt in errors:
             err_msg = attempt.get("metadata", {}).get("error", "Unknown error")
             attempt_num = attempt.get("metadata", {}).get("attempt_number", "?")
+            if compact:
+                first = str(err_msg).strip().splitlines()[0] if str(err_msg).strip() else ""
+                lines.append(f"- Attempt {attempt_num} failed: {first[:200]}\n")
+                continue
             lines.append(f"### Attempt {attempt_num}:\n")
             lines.append(f"**Error:** {err_msg}\n")
 
