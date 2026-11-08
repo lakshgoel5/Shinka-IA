@@ -86,6 +86,7 @@ GEPA can optimize anything that can be expressed as piece of text, and can be sc
 
 ## Constraints
 Model:
+- Qwen3-Coder-30B-A3B-Instruct with BF16 precision
 - BF16
 - temperature 0.99
 - top-p 0.95
