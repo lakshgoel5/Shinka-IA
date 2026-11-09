@@ -72,6 +72,17 @@ class EvolutionConfig:
     prompt_budget_chars_per_token: float = 2.6  # conservative for Qwen on code
     prompt_budget_min_history_keep: int = 1  # newest inspirations kept by level 1
     prompt_budget_tokenizer: Optional[str] = None  # HF tokenizer path for exact counts
+
+    # Parameter-tuning operator experiment (shinka/core/param_tuner.py). Off by default.
+    # At generations in ``param_tuning_generations`` (default [150, 350]), extracts
+    # numeric literals from the top-k programs and runs a log-scale coordinate /
+    # diagonal-CMA tuner for ``param_tuning_budget_per_run`` evaluations per trigger
+    # (default 20 x 2 = 40 evaluations total, taken out of the 500 budget).
+    param_tuning_enabled: bool = False
+    param_tuning_generations: List[int] = field(default_factory=lambda: [150, 350])
+    param_tuning_budget_per_run: int = 20
+    param_tuning_top_k: int = 3
+    param_tuning_max_params: int = 12
     enable_controlled_oversubscription: bool = False
     proposal_target_mode: str = "adaptive"
     proposal_target_min_samples: int = 5

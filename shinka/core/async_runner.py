@@ -616,6 +616,8 @@ class ShinkaEvolveRunner:
         # Meta task logging state (to reduce verbosity)
         self._last_meta_log_state: dict | None = None
         self._last_meta_log_info_time: float | None = None
+        self._completed_param_tuning_gens: Set[int] = set()
+        self._param_tuning_loaded_from_db: bool = False
 
     def _save_bandit_state(self) -> None:
         """Save the LLM selection bandit state to disk."""
@@ -2462,6 +2464,19 @@ class ShinkaEvolveRunner:
                     self.finalization_complete.set()
                     break
 
+                # Check if a scheduled parameter-tuning phase is due (e.g. at gen ~150 or ~350)
+                due_tuning_gen = await self._get_due_param_tuning_trigger()
+                if due_tuning_gen is not None and proposal_slots_remaining > 0:
+                    await self._cleanup_completed_proposal_tasks()
+                    if self._get_in_flight_work_count() > 0:
+                        # Drain currently in-flight proposals/evaluations before starting tuner
+                        self._record_progress()
+                        await self._wait_for_slot_or_stop(timeout=0.5)
+                        continue
+                    await self._run_param_tuning_phase(due_tuning_gen)
+                    self._record_progress()
+                    continue
+
                 # Check if cost limit has been reached using committed cost
                 # Committed cost = actual cost + estimated cost of in-flight proposals
                 # This prevents overshoot by stopping new proposals proactively
@@ -2544,6 +2559,459 @@ class ShinkaEvolveRunner:
         # If the slot event was what completed, clear it
         if slot_task in done:
             self.slot_available.clear()
+
+    async def _get_due_param_tuning_trigger(self) -> Optional[int]:
+        """Return the next parameter-tuning trigger generation that has been
+        reached by ``completed_generations`` and not yet executed."""
+        if not getattr(self.evo_config, "param_tuning_enabled", False):
+            return None
+
+        if not self._param_tuning_loaded_from_db and self.db and self.db.config.db_path:
+            def _load_completed_triggers() -> Set[int]:
+                conn = sqlite3.connect(self.db.config.db_path, timeout=60.0)
+                try:
+                    cur = conn.cursor()
+                    cur.execute(
+                        "SELECT value FROM metadata_store WHERE key = 'completed_param_tuning_gens'"
+                    )
+                    row = cur.fetchone()
+                    if row and row[0]:
+                        return {int(x) for x in json.loads(row[0])}
+                except Exception:
+                    pass
+                finally:
+                    conn.close()
+                return set()
+
+            loop = asyncio.get_event_loop()
+            loaded = await loop.run_in_executor(None, _load_completed_triggers)
+            self._completed_param_tuning_gens.update(loaded)
+            self._param_tuning_loaded_from_db = True
+
+        triggers = sorted(
+            getattr(self.evo_config, "param_tuning_generations", None) or [150, 350]
+        )
+        for trig in triggers:
+            if (
+                self.completed_generations >= trig
+                and trig not in self._completed_param_tuning_gens
+            ):
+                return trig
+        return None
+
+    async def _persist_completed_param_tuning_trigger(self, trig: int) -> None:
+        self._completed_param_tuning_gens.add(trig)
+        if not self.db or not self.db.config.db_path:
+            return
+
+        completed_list = sorted(self._completed_param_tuning_gens)
+
+        def _save_triggers() -> None:
+            conn = sqlite3.connect(self.db.config.db_path, timeout=60.0)
+            try:
+                conn.execute(
+                    "INSERT OR REPLACE INTO metadata_store (key, value) VALUES (?, ?)",
+                    ("completed_param_tuning_gens", json.dumps(completed_list)),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+        loop = asyncio.get_event_loop()
+        await loop.run_in_executor(None, _save_triggers)
+
+    async def _run_param_tuning_phase(self, trigger_gen: int) -> None:
+        """Run log-scale coordinate / diagonal-CMA parameter tuning on the top-k
+        distinct correct programs at ``trigger_gen``."""
+        from shinka.core.param_tuner import (
+            LogScaleParamOptimizer,
+            extract_tunable_literals,
+            log_param_tuning_event,
+            render_tuned_code,
+        )
+        from shinka.edit.apply_diff import write_git_diff
+
+        await self._persist_completed_param_tuning_trigger(trigger_gen)
+
+        top_k = max(1, int(getattr(self.evo_config, "param_tuning_top_k", 3)))
+        max_params = max(1, int(getattr(self.evo_config, "param_tuning_max_params", 12)))
+        phase_budget = max(
+            1, int(getattr(self.evo_config, "param_tuning_budget_per_run", 20))
+        )
+        phase_budget = min(phase_budget, self._get_remaining_generation_slots())
+        if phase_budget <= 0:
+            return
+
+        # Fetch top correct programs and deduplicate by code content
+        candidates = await self.async_db.get_top_programs_async(
+            n=max(30, top_k * 8), correct_only=True
+        )
+        distinct_top: List[Program] = []
+        seen_code_hashes: Set[int] = set()
+        for prog in candidates:
+            if not prog or not prog.code:
+                continue
+            chash = hash(prog.code.strip())
+            if chash in seen_code_hashes:
+                continue
+            seen_code_hashes.add(chash)
+            distinct_top.append(prog)
+            if len(distinct_top) >= top_k:
+                break
+
+        if not distinct_top:
+            logger.warning(
+                f"[ParamTuning] No correct programs found at trigger {trigger_gen}; skipping."
+            )
+            return
+
+        # Extract tunable numeric literals for each top program
+        prog_literals = [
+            (prog, extract_tunable_literals(prog.code, max_params=max_params))
+            for prog in distinct_top
+        ]
+        tunable_items = [(prog, lits) for prog, lits in prog_literals if len(lits) > 0]
+
+        if not tunable_items:
+            logger.info(
+                f"[ParamTuning] None of the top-{len(distinct_top)} programs at gen "
+                f"{trigger_gen} had tunable numeric literals; skipping."
+            )
+            log_param_tuning_event(
+                self.results_dir,
+                {
+                    "event": "tuning_phase_skipped",
+                    "trigger_generation": trigger_gen,
+                    "reason": "no_tunable_literals",
+                    "top_program_ids": [p.id for p in distinct_top],
+                },
+            )
+            return
+
+        # Distribute phase_budget across tunable top programs proportional to min(len(lits), 8),
+        # capped at 3 * len(lits) per program so a 1-parameter program doesn't waste evaluations.
+        weights = [min(len(lits), 8) for _, lits in tunable_items]
+        caps = [max(3, 3 * len(lits)) for _, lits in tunable_items]
+        allocations = [0] * len(tunable_items)
+        remaining = min(phase_budget, sum(caps))
+
+        # Initial proportional allocation
+        total_w = sum(weights)
+        for i in range(len(tunable_items)):
+            share = max(1, int(round(remaining * weights[i] / max(1, total_w))))
+            allocations[i] = min(caps[i], share)
+        # Adjust to match exact `remaining`
+        while sum(allocations) > remaining:
+            idx = max(range(len(allocations)), key=lambda i: allocations[i])
+            if allocations[idx] <= 1:
+                break
+            allocations[idx] -= 1
+        while sum(allocations) < remaining:
+            eligible = [i for i in range(len(allocations)) if allocations[i] < caps[i]]
+            if not eligible:
+                break
+            idx = max(eligible, key=lambda i: weights[i] - allocations[i])
+            allocations[idx] += 1
+
+        logger.info("=" * 80)
+        logger.info(
+            f"PARAMETER-TUNING PHASE AT GEN {self.completed_generations} "
+            f"(trigger={trigger_gen}, budget={sum(allocations)} evals across "
+            f"{len(tunable_items)} top programs)"
+        )
+        logger.info("=" * 80)
+
+        phase_started = time.time()
+        phase_summaries: List[Dict[str, Any]] = []
+        eval_sem = asyncio.Semaphore(max(1, self.max_evaluation_jobs))
+
+        for rank_idx, ((base_prog, lits), prog_budget) in enumerate(
+            zip(tunable_items, allocations)
+        ):
+            if prog_budget <= 0:
+                continue
+
+            opt = LogScaleParamOptimizer(
+                dim=len(lits),
+                budget=prog_budget,
+                sigma0=0.25,
+                seed=trigger_gen * 100 + rank_idx * 17,
+            )
+            base_score = float(base_prog.combined_score or 0.0)
+            opt.set_baseline(base_score)
+
+            current_best_prog_id = base_prog.id
+            current_best_score = base_score
+            n_improved = 0
+            n_correct = 0
+            evals_spent = 0
+
+            logger.info(
+                f"  [ParamTuning Rank #{rank_idx + 1}] Prog {base_prog.id[:8]} "
+                f"(gen={base_prog.generation}, score={base_score:.4f}, "
+                f"params={len(lits)}, budget={prog_budget}): "
+                f"{[f'{l.context_name}@L{l.lineno}={l.value}' for l in lits]}"
+            )
+
+            # Evaluate in small waves of up to 2 concurrent perturbations so CMA/coordinate
+            # state adapts quickly while still overlapping evaluator subprocesses.
+            wave_size = min(2, max(1, self.max_evaluation_jobs))
+            while evals_spent < prog_budget:
+                if self.next_generation_to_submit >= self.evo_config.num_generations:
+                    break
+
+                cur_wave = min(
+                    wave_size,
+                    prog_budget - evals_spent,
+                    self.evo_config.num_generations - self.next_generation_to_submit,
+                )
+                if cur_wave <= 0:
+                    break
+
+                wave_specs = []
+                for _ in range(cur_wave):
+                    gen = self.next_generation_to_submit
+                    self.next_generation_to_submit += 1
+                    self.assigned_generations.add(gen)
+                    z_vec, step_tag = opt.ask()
+                    wave_specs.append((gen, z_vec, step_tag))
+                    evals_spent += 1
+
+                async def _eval_one_tuned(
+                    generation: int, z_vec: Any, step_tag: str
+                ) -> Tuple[Any, float, bool, Program, Dict[str, Any]]:
+                    pipeline_started_at = time.time()
+                    gen_dir = Path(f"{self.results_dir}/{FOLDER_PREFIX}_{generation}")
+                    eval_results_dir = gen_dir / "results"
+                    gen_dir.mkdir(parents=True, exist_ok=True)
+                    eval_results_dir.mkdir(parents=True, exist_ok=True)
+
+                    tuned_code, param_changes = render_tuned_code(
+                        base_prog.code, lits, z_vec
+                    )
+                    orig_path = gen_dir / f"original.{self.lang_ext}"
+                    exec_path = gen_dir / f"main.{self.lang_ext}"
+                    diff_path = gen_dir / "edit.diff"
+
+                    await write_file_async(str(orig_path), base_prog.code)
+                    await write_file_async(str(exec_path), tuned_code)
+
+                    loop = asyncio.get_event_loop()
+                    await loop.run_in_executor(
+                        None,
+                        lambda: write_git_diff(
+                            base_prog.code,
+                            tuned_code,
+                            filename=orig_path.name,
+                            out_path=diff_path,
+                        ),
+                    )
+                    patch_txt = (
+                        await self._read_file_async(str(diff_path))
+                        if diff_path.exists()
+                        else ""
+                    )
+
+                    sampling_finished_at = time.time()
+                    async with eval_sem:
+                        evaluation_started_at = time.time()
+                        job_id = await self.scheduler.submit_async_nonblocking(
+                            str(exec_path), str(eval_results_dir)
+                        )
+                        while True:
+                            status = (
+                                await self.scheduler.batch_check_status_async(
+                                    [
+                                        AsyncRunningJob(
+                                            job_id=job_id,
+                                            exec_fname=str(exec_path),
+                                            results_dir=str(eval_results_dir),
+                                            start_time=evaluation_started_at,
+                                            proposal_started_at=pipeline_started_at,
+                                            evaluation_submitted_at=evaluation_started_at,
+                                            generation=generation,
+                                        )
+                                    ]
+                                )
+                            )[0]
+                            if not status:
+                                break
+                            await asyncio.sleep(0.2)
+                        results = await self.scheduler.get_job_results_async(
+                            job_id, str(eval_results_dir)
+                        )
+                        evaluation_finished_at = time.time()
+
+                    correct_val = False
+                    combined_score = 0.0
+                    public_metrics: Dict[str, Any] = {}
+                    private_metrics: Dict[str, Any] = {}
+                    text_feedback = ""
+                    stdout_log = ""
+                    stderr_log = ""
+                    if results:
+                        correct_val = bool(
+                            results.get("correct", {}).get("correct", False)
+                        )
+                        metrics_val = results.get("metrics", {}) or {}
+                        combined_score = float(
+                            metrics_val.get("combined_score", 0.0) or 0.0
+                        )
+                        public_metrics = metrics_val.get("public", {}) or {}
+                        private_metrics = metrics_val.get("private", {}) or {}
+                        text_feedback = metrics_val.get("text_feedback", "") or ""
+                        stdout_log = truncate_log_tail(
+                            results.get("stdout_log", ""),
+                            self.db_config.max_stdout_log_chars,
+                        )
+                        stderr_log = results.get("stderr_log", "")
+
+                    postprocess_started_at = time.time()
+                    meta_patch_data = {
+                        "api_costs": 0.0,
+                        "embed_cost": 0.0,
+                        "novelty_cost": 0.0,
+                        "patch_type": "param_tune",
+                        "requested_patch_type": "param_tune",
+                        "patch_name": f"param_tune_{step_tag}_r{rank_idx + 1}",
+                        "patch_description": (
+                            f"Log-scale parameter tuning ({step_tag}) on top-{rank_idx + 1} "
+                            f"program {base_prog.id[:8]} at trigger gen {trigger_gen}"
+                        ),
+                        "param_tuning_trigger_gen": trigger_gen,
+                        "param_tuning_rank": rank_idx + 1,
+                        "param_tuning_base_program_id": base_prog.id,
+                        "param_tuning_base_score": base_score,
+                        "param_tuning_step_tag": step_tag,
+                        "param_tuning_changes": param_changes,
+                        "stdout_log": stdout_log,
+                        "stderr_log": stderr_log,
+                        "source_job_id": f"param_tune:{generation}",
+                        "source_generation": generation,
+                    }
+                    prog_meta = with_pipeline_timing(
+                        meta_patch_data,
+                        pipeline_started_at=pipeline_started_at,
+                        sampling_started_at=pipeline_started_at,
+                        sampling_finished_at=sampling_finished_at,
+                        evaluation_started_at=evaluation_started_at,
+                        evaluation_finished_at=evaluation_finished_at,
+                        postprocess_started_at=postprocess_started_at,
+                        postprocess_finished_at=time.time(),
+                    )
+                    program = Program(
+                        id=str(uuid.uuid4()),
+                        code=tuned_code,
+                        generation=generation,
+                        correct=correct_val,
+                        combined_score=combined_score,
+                        public_metrics=public_metrics,
+                        private_metrics=private_metrics,
+                        text_feedback=text_feedback,
+                        timestamp=datetime.now().timestamp(),
+                        parent_id=current_best_prog_id,
+                        island_idx=base_prog.island_idx,
+                        code_diff=patch_txt,
+                        metadata=prog_meta,
+                    )
+                    await self.async_db.add_program_async(
+                        program,
+                        parent_id=current_best_prog_id,
+                        code_diff=patch_txt,
+                        meta_patch_data=meta_patch_data,
+                        verbose=self.verbose,
+                        defer_maintenance=False,
+                    )
+                    self.assigned_generations.discard(generation)
+                    self.total_proposals_generated += 1
+                    self._record_progress()
+                    return z_vec, combined_score, correct_val, program, param_changes
+
+                wave_outcomes = await asyncio.gather(
+                    *[
+                        _eval_one_tuned(gen, z_vec, step_tag)
+                        for (gen, z_vec, step_tag) in wave_specs
+                    ]
+                )
+
+                for z_vec, score, correct_val, prog, param_changes in wave_outcomes:
+                    if correct_val:
+                        n_correct += 1
+                    improved = opt.tell(z_vec, score, correct_val)
+                    if improved and score > current_best_score:
+                        n_improved += 1
+                        current_best_score = score
+                        current_best_prog_id = prog.id
+                        logger.info(
+                            f"    🎯 [ParamTuning] Gen {prog.generation} IMPROVED top-{rank_idx + 1} "
+                            f"program: {base_score:.6f} -> {score:.6f} "
+                            f"(+{score - base_score:.6f})"
+                        )
+                    log_param_tuning_event(
+                        self.results_dir,
+                        {
+                            "event": "param_tune_eval",
+                            "trigger_generation": trigger_gen,
+                            "generation": prog.generation,
+                            "rank": rank_idx + 1,
+                            "base_program_id": base_prog.id,
+                            "program_id": prog.id,
+                            "step_tag": (prog.metadata or {}).get("param_tuning_step_tag"),
+                            "correct": correct_val,
+                            "base_score": base_score,
+                            "score": score,
+                            "delta_vs_base": score - base_score if correct_val else None,
+                            "improved_best": improved,
+                            "param_changes": param_changes,
+                        },
+                    )
+
+            phase_summaries.append(
+                {
+                    "rank": rank_idx + 1,
+                    "base_program_id": base_prog.id,
+                    "base_generation": base_prog.generation,
+                    "base_score": base_score,
+                    "num_literals": len(lits),
+                    "literals": [
+                        {
+                            "name": l.context_name,
+                            "lineno": l.lineno,
+                            "value": l.value,
+                            "is_int": l.is_int,
+                        }
+                        for l in lits
+                    ],
+                    "evals_spent": evals_spent,
+                    "n_correct": n_correct,
+                    "n_improved": n_improved,
+                    "best_tuned_score": current_best_score,
+                    "best_tuned_program_id": current_best_prog_id,
+                    "score_gain": current_best_score - base_score,
+                }
+            )
+
+        await self._update_best_solution_async()
+        await self._update_completed_generations()
+        self.slot_available.set()
+
+        log_param_tuning_event(
+            self.results_dir,
+            {
+                "event": "tuning_phase_completed",
+                "trigger_generation": trigger_gen,
+                "elapsed_seconds": round(time.time() - phase_started, 3),
+                "total_evals_spent": sum(s["evals_spent"] for s in phase_summaries),
+                "completed_generations": self.completed_generations,
+                "programs_tuned": phase_summaries,
+            },
+        )
+        logger.info("=" * 80)
+        logger.info(
+            f"PARAMETER-TUNING PHASE (trigger={trigger_gen}) COMPLETE in "
+            f"{time.time() - phase_started:.1f}s; completed_generations={self.completed_generations}"
+        )
+        logger.info("=" * 80)
 
     async def _start_proposals(self, num_proposals: int):
         """Start the specified number of concurrent proposal generation tasks.

@@ -56,6 +56,15 @@ def parse_args() -> argparse.Namespace:
                    help="input-token budget for --prompt-budget (default 13384 = 16384 "
                         "context - 3000 for the reply). Lower it to test whether SHORTER "
                         "prompts raise the valid rate")
+    p.add_argument("--param-tuning", action="store_true",
+                   help="experiment: extract numeric literals from top-3 programs and run a "
+                        "log-scale coordinate/diagonal-CMA tuner at generations 150 and 350")
+    p.add_argument("--param-tuning-gens", type=str, default="150,350",
+                   help="comma-separated generations at which to run parameter tuning (default '150,350')")
+    p.add_argument("--param-tuning-budget", type=int, default=20,
+                   help="evaluations per parameter-tuning trigger (default 20 x 2 triggers = 40 total)")
+    p.add_argument("--param-tuning-top-k", type=int, default=3,
+                   help="number of top distinct programs to tune at each trigger (default 3)")
     p.add_argument("--export-best-only", action="store_true",
                    help="only write best/ from an existing DB, do not run")
     return p.parse_args()
@@ -140,6 +149,19 @@ def main() -> None:
             evo_kwargs["prompt_budget_max_input_tokens"] = args.prompt_budget_input_tokens
         print("Prompt budget ON: input <= "
               f"{evo_kwargs.get('prompt_budget_max_input_tokens', 13384)} tokens")
+    if args.param_tuning:
+        tuning_gens = [
+            int(x.strip()) for x in args.param_tuning_gens.split(",") if x.strip()
+        ]
+        evo_kwargs["param_tuning_enabled"] = True
+        evo_kwargs["param_tuning_generations"] = tuning_gens
+        evo_kwargs["param_tuning_budget_per_run"] = args.param_tuning_budget
+        evo_kwargs["param_tuning_top_k"] = args.param_tuning_top_k
+        print(
+            f"Parameter tuning ON: top-{args.param_tuning_top_k} programs tuned at gens "
+            f"{tuning_gens} ({args.param_tuning_budget} evals/trigger, "
+            f"{len(tuning_gens) * args.param_tuning_budget} evals total)"
+        )
     evo_config = EvolutionConfig(**evo_kwargs)
 
     db_kwargs = dict(cfg["db_config"])
