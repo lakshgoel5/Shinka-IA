@@ -49,6 +49,7 @@ class PromptSampler:
         prompt_budget_chars_per_token: float = 2.6,
         prompt_budget_min_history_keep: int = 1,
         prompt_budget_tokenizer: Optional[str] = None,
+        forcing_rewrite_enabled: bool = False,
     ):
         if patch_types is None:
             patch_types = default_patch_types()
@@ -71,6 +72,7 @@ class PromptSampler:
         self.context_builder = InspirationContextBuilder(
             sort_order=inspiration_sort_order
         )
+        self.forcing_rewrite_enabled = forcing_rewrite_enabled
 
         # Prompt budgeting (opt-in, see shinka/core/prompt_budget.py). When enabled,
         # sample()/sample_fix() keep the input under the token budget by dropping
@@ -117,6 +119,9 @@ class PromptSampler:
         archive_inspirations: List[Program],
         top_k_inspirations: List[Program],
         meta_recommendations: Optional[str] = None,
+        tried_families_table: Optional[str] = None,
+        tried_families_inline: Optional[str] = None,
+        incumbent_family: Optional[str] = None,
     ) -> Tuple[str, str, str]:
         if self.task_sys_msg is None:
             sys_msg = BASE_SYSTEM_MSG
@@ -203,6 +208,9 @@ class PromptSampler:
                 inspirations=sorted_inspirations,
                 plan=plan,
                 cross_component=cross_component,
+                tried_families_table=tried_families_table,
+                tried_families_inline=tried_families_inline,
+                incumbent_family=incumbent_family,
             )
             return {"system": sys_out, "user": user_out, "patch_type": final_type}
 
@@ -227,6 +235,8 @@ class PromptSampler:
             initial_patch_type=str(patch_type),
             # Crossover needs the full code of the inspirations, a one-liner is useless.
             allow_compact=patch_type != "cross",
+            # Full-rewrite operators must see the full parent program without truncation.
+            allow_truncation=patch_type not in ("family_rewrite", "full", "cross"),
         )
         return prompt["system"], prompt["user"], prompt["patch_type"]
 
@@ -359,16 +369,29 @@ class PromptSampler:
         inspirations: List[Program],
         plan: BudgetPlan,
         cross_component: str,
+        tried_families_table: Optional[str] = None,
+        tried_families_inline: Optional[str] = None,
+        incumbent_family: Optional[str] = None,
     ) -> Tuple[str, str, str]:
         """Deterministically build (system, user, final_patch_type) for ``plan``.
 
         With a full plan this is exactly the original sample() output. Under budget
         pressure two patch-type downgrades keep the prompt coherent:
-          * a truncated program cannot be rewritten (full/cross) -> diff
+          * a truncated program cannot be rewritten (full/cross/family_rewrite) -> diff
           * crossover at the bare-minimum level (instructions + program only) -> diff
         """
+        from shinka.core.family_rewrite import (
+            FAMILY_REWRITE_ITER_MSG,
+            FAMILY_REWRITE_SYS_FORMAT,
+            FAMILY_TAG_INSTRUCTION_DIFF,
+            FAMILY_TAG_INSTRUCTION_FULL,
+            extract_family_comment,
+            infer_family_from_code_or_meta,
+            strip_reply_format_instructions,
+        )
+
         final_type = patch_type
-        if final_type in ("full", "cross") and plan.program_char_limit is not None:
+        if final_type in ("full", "cross", "family_rewrite") and plan.program_char_limit is not None:
             final_type = "diff"
         if final_type == "cross" and not plan.include_last_error:
             # Crossover keeps its (single) crossover inspiration until the bare-minimum
@@ -378,13 +401,39 @@ class PromptSampler:
         kept = {id(e.payload) for e in plan.history}
         shown = [p for p in inspirations if id(p) in kept]
 
-        sys_msg = base_sys
+        inc_fam = (
+            incumbent_family
+            or (parent.metadata or {}).get("family")
+            or extract_family_comment(parent.code)
+            or infer_family_from_code_or_meta(
+                parent.code,
+                patch_name=(parent.metadata or {}).get("patch_name"),
+                is_seed=(parent.generation == 0),
+            )
+        )
+
+        if self.forcing_rewrite_enabled and final_type in ("full", "cross", "family_rewrite"):
+            sys_msg = strip_reply_format_instructions(base_sys)
+        else:
+            sys_msg = base_sys
+
         if final_type == "diff":
             sys_msg += DIFF_SYS_FORMAT
+            if self.forcing_rewrite_enabled:
+                sys_msg += "\n" + FAMILY_TAG_INSTRUCTION_DIFF
         elif final_type == "full":
-            sys_msg += full_format
+            sys_msg += (full_format or FULL_SYS_FORMATS[0]).format(language=self.language) if "{language}" in (full_format or "") else (full_format or FULL_SYS_FORMATS[0])
+            if self.forcing_rewrite_enabled:
+                sys_msg += "\n" + FAMILY_TAG_INSTRUCTION_FULL
         elif final_type == "cross":
-            sys_msg += CROSS_SYS_FORMAT
+            sys_msg += CROSS_SYS_FORMAT.format(language=self.language) if "{language}" in CROSS_SYS_FORMAT else CROSS_SYS_FORMAT
+            if self.forcing_rewrite_enabled:
+                sys_msg += "\n" + FAMILY_TAG_INSTRUCTION_FULL
+        elif final_type == "family_rewrite":
+            sys_msg += "\n\n" + FAMILY_REWRITE_SYS_FORMAT.format(
+                language=self.language,
+                incumbent_family=inc_fam,
+            )
 
         if shown:
             if plan.compact_history:
@@ -417,6 +466,13 @@ class PromptSampler:
         elif final_type == "cross":
             iter_msg = CROSS_ITER_MSG.format(**fmt)
             iter_msg += "\n\n" + cross_component
+        elif final_type == "family_rewrite":
+            iter_msg = FAMILY_REWRITE_ITER_MSG.format(
+                **fmt,
+                incumbent_family=inc_fam,
+                families_summary_table=tried_families_table or f"- `{inc_fam}`: best score = {parent.combined_score or 0.0:.4f}",
+                families_inline_summary=tried_families_inline or f"{inc_fam} (best: {parent.combined_score or 0.0:.4f})",
+            )
         elif final_type == "paper":
             raise NotImplementedError("Paper edit not implemented.")
         else:

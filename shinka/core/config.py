@@ -72,6 +72,12 @@ class EvolutionConfig:
     prompt_budget_chars_per_token: float = 2.6  # conservative for Qwen on code
     prompt_budget_min_history_keep: int = 1  # newest inspirations kept by level 1
     prompt_budget_tokenizer: Optional[str] = None  # HF tokenizer path for exact counts
+
+    # Family-forcing rewrite operator experiment (shinka/core/family_rewrite.py).
+    # Off by default; when enabled, injects `# FAMILY: ...` comments on all programs
+    # and adds `family_rewrite` (~15% probability) to force a different algorithmic family.
+    forcing_rewrite_enabled: bool = False
+    forcing_rewrite_prob: float = 0.15
     enable_controlled_oversubscription: bool = False
     proposal_target_mode: str = "adaptive"
     proposal_target_min_samples: int = 5

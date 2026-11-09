@@ -56,6 +56,13 @@ def parse_args() -> argparse.Namespace:
                    help="input-token budget for --prompt-budget (default 13384 = 16384 "
                         "context - 3000 for the reply). Lower it to test whether SHORTER "
                         "prompts raise the valid rate")
+    p.add_argument("--forcing-rewrite", action="store_true",
+                   help="experiment: tag every program with '# FAMILY: ...' and add the "
+                        "'family_rewrite' operator (~15%% of calls) that forces rewriting "
+                        "with a different algorithmic family from the incumbent")
+    p.add_argument("--forcing-rewrite-prob", type=float, default=0.15,
+                   help="probability of the family_rewrite operator when --forcing-rewrite "
+                        "is enabled (default 0.15)")
     p.add_argument("--export-best-only", action="store_true",
                    help="only write best/ from an existing DB, do not run")
     return p.parse_args()
@@ -140,6 +147,23 @@ def main() -> None:
             evo_kwargs["prompt_budget_max_input_tokens"] = args.prompt_budget_input_tokens
         print("Prompt budget ON: input <= "
               f"{evo_kwargs.get('prompt_budget_max_input_tokens', 13384)} tokens")
+    if args.forcing_rewrite:
+        fw_prob = float(args.forcing_rewrite_prob)
+        base_types = list(evo_kwargs.get("patch_types", ["diff", "full", "cross"]))
+        base_probs = list(evo_kwargs.get("patch_type_probs", [0.6, 0.3, 0.1]))
+        if "family_rewrite" not in base_types:
+            scale = max(0.0, 1.0 - fw_prob)
+            scaled_probs = [round(p * scale, 6) for p in base_probs]
+            # Adjust first prob so sum is exact 1.0
+            scaled_probs[0] = round(1.0 - sum(scaled_probs[1:]) - fw_prob, 6)
+            evo_kwargs["patch_types"] = base_types + ["family_rewrite"]
+            evo_kwargs["patch_type_probs"] = scaled_probs + [round(fw_prob, 6)]
+        evo_kwargs["forcing_rewrite_enabled"] = True
+        evo_kwargs["forcing_rewrite_prob"] = fw_prob
+        print(
+            f"Forcing rewrite ON: patch_types={evo_kwargs['patch_types']} "
+            f"probs={evo_kwargs['patch_type_probs']}"
+        )
     evo_config = EvolutionConfig(**evo_kwargs)
 
     db_kwargs = dict(cfg["db_config"])

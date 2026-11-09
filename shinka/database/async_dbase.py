@@ -1278,6 +1278,41 @@ class AsyncProgramDatabase:
             logger.error(f"Error in compute_percentile_async: {e}")
             return 0.5  # Return neutral percentile on error
 
+    async def get_tried_families_summary_async(
+        self, max_families: int = 12
+    ) -> Tuple[List[Dict[str, Any]], str, str]:
+        """Return (stats_list, table_str, inline_str) of tried algorithmic families."""
+        op_id = self._debug_track_start("get_tried_families_summary_async")
+        try:
+            loop = asyncio.get_event_loop()
+
+            def _query_families():
+                thread_db = None
+                try:
+                    from shinka.core.family_rewrite import summarize_tried_families
+                    from .dbase import ProgramDatabase
+
+                    thread_db = ProgramDatabase(self.sync_db.config, read_only=True)
+                    thread_db.cursor.execute(
+                        "SELECT code, metadata, correct, combined_score, generation FROM programs"
+                    )
+                    rows = [dict(r) for r in thread_db.cursor.fetchall()]
+                    return summarize_tried_families(rows, max_families=max_families)
+                finally:
+                    if thread_db:
+                        try:
+                            thread_db.close()
+                        except Exception:
+                            pass
+
+            res = await loop.run_in_executor(self.executor, _query_families)
+            self._debug_track_end(op_id, success=True)
+            return res
+        except Exception as e:
+            self._debug_track_end(op_id, success=False)
+            logger.warning(f"Failed to query tried families: {e}")
+            return [], "- None recorded yet.", "none yet"
+
     # Delegate other methods to sync database
     def __getattr__(self, name):
         """Delegate unknown methods to sync database."""

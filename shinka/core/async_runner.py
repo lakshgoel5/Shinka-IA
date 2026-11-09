@@ -458,6 +458,9 @@ class ShinkaEvolveRunner:
             prompt_budget_chars_per_token=evo_config.prompt_budget_chars_per_token,
             prompt_budget_min_history_keep=evo_config.prompt_budget_min_history_keep,
             prompt_budget_tokenizer=evo_config.prompt_budget_tokenizer,
+            forcing_rewrite_enabled=getattr(
+                evo_config, "forcing_rewrite_enabled", False
+            ),
         )
 
         # Meta summarizer (create both sync and async versions)
@@ -1603,6 +1606,14 @@ class ShinkaEvolveRunner:
         Path(gen_dir).mkdir(parents=True, exist_ok=True)
         Path(results_dir).mkdir(parents=True, exist_ok=True)
 
+        seed_family = None
+        if getattr(self.evo_config, "forcing_rewrite_enabled", False):
+            from shinka.core.family_rewrite import ensure_family_comment_in_code
+
+            code, seed_family = ensure_family_comment_in_code(
+                code, patch_name=patch_name, is_seed=True
+            )
+
         # Write the initial program file
         exec_fname = f"{gen_dir}/main.{self.lang_ext}"
         await write_file_async(exec_fname, code)
@@ -1668,6 +1679,9 @@ class ShinkaEvolveRunner:
             else:
                 # LLM-generated: llm_metadata already contains structured data
                 base_metadata.update(llm_metadata)
+
+            if seed_family:
+                base_metadata["family"] = seed_family
 
             base_metadata = with_pipeline_timing(
                 base_metadata,
@@ -3561,6 +3575,24 @@ class ShinkaEvolveRunner:
                 ) = result
 
                 if error_msg is None and num_applied > 0:
+                    child_family = None
+                    if getattr(self.evo_config, "forcing_rewrite_enabled", False):
+                        from shinka.core.family_rewrite import (
+                            ensure_family_comment_in_code,
+                            extract_family_comment,
+                        )
+
+                        parent_fam = (incorrect_program.metadata or {}).get(
+                            "family"
+                        ) or extract_family_comment(incorrect_program.code)
+                        tagged_code, child_family = ensure_family_comment_in_code(
+                            modified_code or "",
+                            patch_name=patch_name,
+                            parent_family=parent_fam,
+                        )
+                        if output_path and tagged_code != modified_code:
+                            await write_file_async(str(output_path), tagged_code)
+
                     diff_summary = {}
                     if patch_path:
                         diff_summary = summarize_diff(str(patch_path))
@@ -3600,6 +3632,8 @@ class ShinkaEvolveRunner:
                         **llm_kwargs,  # Spread llm_kwargs like _run_patch_async
                         "llm_result": response.to_dict() if response else None,
                     }
+                    if child_family:
+                        meta_patch_data["family"] = child_family
 
                     if self.verbose:
                         logger.info(
@@ -3684,6 +3718,31 @@ class ShinkaEvolveRunner:
         original_task_sys_msg = self.prompt_sampler.task_sys_msg
 
         try:
+            tried_families_table = None
+            tried_families_inline = None
+            incumbent_family = None
+            if getattr(self.evo_config, "forcing_rewrite_enabled", False):
+                from shinka.core.family_rewrite import (
+                    extract_family_comment,
+                    infer_family_from_code_or_meta,
+                )
+
+                incumbent_family = (
+                    (parent_program.metadata or {}).get("family")
+                    or extract_family_comment(parent_program.code)
+                    or infer_family_from_code_or_meta(
+                        parent_program.code,
+                        patch_name=(parent_program.metadata or {}).get("patch_name"),
+                        is_seed=(parent_program.generation == 0),
+                    )
+                )
+                if hasattr(self.async_db, "get_tried_families_summary_async"):
+                    (
+                        _,
+                        tried_families_table,
+                        tried_families_inline,
+                    ) = await self.async_db.get_tried_families_summary_async()
+
             # Get system prompt (potentially evolved)
             current_sys_prompt, current_prompt_id = self._get_current_system_prompt()
 
@@ -3697,6 +3756,9 @@ class ShinkaEvolveRunner:
                 archive_inspirations=archive_programs,
                 top_k_inspirations=top_k_programs,
                 meta_recommendations=meta_recs,
+                tried_families_table=tried_families_table,
+                tried_families_inline=tried_families_inline,
+                incumbent_family=incumbent_family,
             )
 
             # Restore original task_sys_msg
@@ -3800,6 +3862,22 @@ class ShinkaEvolveRunner:
                 ) = result
 
                 if error_msg is None and num_applied > 0:
+                    child_family = None
+                    if getattr(self.evo_config, "forcing_rewrite_enabled", False):
+                        from shinka.core.family_rewrite import (
+                            ensure_family_comment_in_code,
+                        )
+
+                        tagged_code, child_family = ensure_family_comment_in_code(
+                            modified_code or "",
+                            patch_name=patch_name,
+                            parent_family=(
+                                None if patch_type == "family_rewrite" else incumbent_family
+                            ),
+                        )
+                        if output_path and tagged_code != modified_code:
+                            await write_file_async(str(output_path), tagged_code)
+
                     # Success - generate diff summary
                     diff_summary = {}
                     if patch_path:
@@ -3848,6 +3926,12 @@ class ShinkaEvolveRunner:
                         **llm_kwargs,
                         "llm_result": response.to_dict() if response else None,
                     }
+                    if child_family:
+                        meta_patch_data["family"] = child_family
+                    if incumbent_family:
+                        meta_patch_data["parent_family"] = incumbent_family
+                    if tried_families_inline and patch_type == "family_rewrite":
+                        meta_patch_data["tried_families_inline"] = tried_families_inline
 
                     # Print metadata table for successful patches
                     if self.verbose:
@@ -4635,6 +4719,35 @@ class ShinkaEvolveRunner:
                     logger.warning(
                         f"Apply-stage metadata persistence error for {job.job_id}: {e}"
                     )
+
+        if getattr(self.evo_config, "forcing_rewrite_enabled", False):
+            from shinka.core.family_rewrite import log_forcing_rewrite_event
+
+            meta = program.metadata or {}
+            log_forcing_rewrite_event(
+                self.results_dir,
+                {
+                    "generation": program.generation,
+                    "program_id": program.id,
+                    "parent_id": program.parent_id,
+                    "patch_type": meta.get("patch_type"),
+                    "requested_patch_type": meta.get("requested_patch_type"),
+                    "family": meta.get("family"),
+                    "parent_family": meta.get("parent_family"),
+                    "family_changed": bool(
+                        meta.get("family")
+                        and meta.get("parent_family")
+                        and meta.get("family") != meta.get("parent_family")
+                    ),
+                    "correct": program.correct,
+                    "combined_score": program.combined_score,
+                    "best_score_ever": getattr(self.db, "best_score_ever", None),
+                    "is_new_best": bool(
+                        program.correct
+                        and getattr(self.db, "best_program_id", None) == program.id
+                    ),
+                },
+            )
 
         self._log_program_to_wandb(program)
         logger.info(

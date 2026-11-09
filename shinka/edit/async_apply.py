@@ -98,7 +98,10 @@ async def apply_patch_async(
             pass
 
         # Choose the appropriate patch function
-        if patch_type in ["full", "cross"]:
+        if patch_type in ["full", "cross", "family_rewrite"]:
+            from shinka.core.family_rewrite import normalize_full_rewrite_response
+
+            patch_str = normalize_full_rewrite_response(patch_str, language=language)
             patch_func = apply_full_patch
         elif patch_type == "diff":
             patch_func = apply_diff_patch
