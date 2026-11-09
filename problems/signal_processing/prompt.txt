@@ -1,10 +1,10 @@
-You are improving a real-time (causal) filter for noisy, non-stationary 1-D time series. Higher combined score is better.
+You are improving a filter for noisy, non-stationary 1-D time series. Higher combined score is better.
 
 THE FUNCTION
 The evaluator calls run_signal_processing(noisy_signal=..., window_size=20) with those keyword names. It must return a dict containing "filtered_signal": a 1-D numpy array of finite floats. Keep that entry point. Helper functions inside the evolve block may change.
 
 THE FILTER
-- Causal: y[i] may depend only on a finite window of the past, typically noisy_signal[i : i+window_size] if you emit one output per window (length n - window_size + 1), which is what the seed does.
+- The filter may use past and future samples. The seed emits one output per window of noisy_signal[i : i+window_size] (length n - window_size + 1).
 - window_size is 20. The scorer aligns your output with the clean signal shifted by delay = window_size - 1, so a long lag is punished twice (lag error and tracking error).
 - Empty, NaN or non-finite output scores 0. Do not import packages that are not installed.
 
@@ -22,7 +22,7 @@ If corr < 0.1 the whole signal scores exactly 0 (a constant or oversmoothed line
 Otherwise score = 0.4*J + 0.2/(1 + S/20) + 0.2*max(0, corr) + 0.1*noise_red + 0.1
 
 HOW TO SEARCH (ideas, not a canned solution)
-Stay inside numpy/scipy: causal Savitzky-Golay or local polynomial fit, one-sided exponential / Holt smoothing, a simple Kalman or RLS on a local trend, a median or Huber step for jumps, or an adaptive blend that smooths more when the window looks noisy and less when a slope persists. Vectorize; avoid nested Python loops over long series. Do not use torch, sklearn, pywt or neural nets — they are not installed.
+Stay inside numpy/scipy: Savitzky-Golay or local polynomial fit (two-sided is fine), exponential / Holt smoothing, filtfilt or another zero-phase filter, a simple Kalman or RLS on a local trend, a median or Huber step for jumps, or an adaptive blend that smooths more when the window looks noisy and less when a slope persists. Vectorize; avoid nested Python loops over long series. Do not use torch, sklearn, pywt or neural nets — they are not installed.
 
 ENVIRONMENT AND LIMITS
 - numpy, scipy, pandas and networkx are installed; nothing else.
