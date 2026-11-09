@@ -14,16 +14,17 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-ARCHIVE="$ROOT/outputs/shinka_baselines.zip"
+SUFFIX="${EXP_SUFFIX:-diverse_init}"
+ARCHIVE="$ROOT/outputs/shinka_${SUFFIX}.zip"
 PY="${PY:-$ROOT/.venv/bin/python}"
 [ -x "$PY" ] || PY=python3
 
 RUNS=(
-  circle_packing_rect_baseline
-  cloudcast_baseline
-  heilbronn_triangle_baseline
-  prism_baseline
-  signal_processing_baseline
+  "circle_packing_rect_${SUFFIX}"
+  "cloudcast_${SUFFIX}"
+  "heilbronn_triangle_${SUFFIX}"
+  "prism_${SUFFIX}"
+  "signal_processing_${SUFFIX}"
 )
 
 STAGE="$(mktemp -d)"
@@ -38,9 +39,12 @@ for run in "${RUNS[@]}"; do
   dst="$STAGE/shinka/$run"
   mkdir -p "$dst"
 
-  for f in evolution_run.log pricing_snapshot.json; do
+  for f in evolution_run.log pricing_snapshot.json prompt_budget.jsonl diverse_init.jsonl; do
     [ -f "$src/$f" ] && cp "$src/$f" "$dst/$f"
   done
+  [ -d "$src/diverse_init_ideation" ] && cp -a "$src/diverse_init_ideation" "$dst/diverse_init_ideation"
+  prob="${run%_${SUFFIX}}"
+  [ -f "$ROOT/jobs/logs/shinka/${SUFFIX}/${prob}.log" ] && cp "$ROOT/jobs/logs/shinka/${SUFFIX}/${prob}.log" "$dst/pbs_${prob}.log"
 
   if [ -f "$src/programs.sqlite" ]; then
     "$PY" - "$src/programs.sqlite" "$dst/programs.sqlite" <<'PY'

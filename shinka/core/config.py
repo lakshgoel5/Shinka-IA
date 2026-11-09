@@ -72,6 +72,15 @@ class EvolutionConfig:
     prompt_budget_chars_per_token: float = 2.6  # conservative for Qwen on code
     prompt_budget_min_history_keep: int = 1  # newest inspirations kept by level 1
     prompt_budget_tokenizer: Optional[str] = None  # HF tokenizer path for exact counts
+
+    # Paradigm-diverse initialization + island halving experiment
+    # (shinka/core/diverse_init.py). Off by default.
+    diverse_init_enabled: bool = False
+    diverse_init_num_families: int = 8
+    diverse_init_attempts_per_family: int = 3
+    diverse_init_halving_generations: List[int] = field(
+        default_factory=lambda: [100, 200]
+    )
     enable_controlled_oversubscription: bool = False
     proposal_target_mode: str = "adaptive"
     proposal_target_min_samples: int = 5

@@ -80,6 +80,10 @@ class DatabaseConfig:
     )
     island_spawn_subtree_size: int = 1  # Max programs to copy (1=single, >1=subtree)
 
+    # Paradigm-diverse initialization & island halving (shinka/core/diverse_init.py)
+    diverse_init_enabled: bool = False
+    island_halving_generations: List[int] = field(default_factory=list)
+
     # Parent selection parameters
     parent_selection_strategy: str = (
         "weighted"  # "weighted"/"power_law" / "beam_search"
@@ -987,7 +991,9 @@ class ProgramDatabase:
                     )
                     self.conn.commit()
 
-            if self.island_manager.should_schedule_migration(program):
+            if self.island_manager.should_schedule_migration(
+                program
+            ) and not (program.metadata or {}).get("diverse_init_prepass"):
                 self._schedule_migration = True
 
             self.check_and_spawn_island_if_stagnant(program.generation)
@@ -2555,6 +2561,22 @@ class ProgramDatabase:
 
     def check_scheduled_operations(self):
         """Run any operations that were scheduled during add but deferred for performance."""
+        if self.island_manager and hasattr(
+            self.island_manager, "perform_halving_if_due"
+        ):
+            while True:
+                halving_summary = self.island_manager.perform_halving_if_due(
+                    self.last_iteration
+                )
+                if not halving_summary:
+                    break
+                if self.config.db_path:
+                    from shinka.core.diverse_init import log_diverse_init_event
+
+                    log_diverse_init_event(
+                        Path(self.config.db_path).parent, halving_summary
+                    )
+
         if self._schedule_migration:
             logger.info("Running scheduled migration operation")
             self.island_manager.perform_migration(self.last_iteration)

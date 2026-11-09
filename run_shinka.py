@@ -56,6 +56,16 @@ def parse_args() -> argparse.Namespace:
                    help="input-token budget for --prompt-budget (default 13384 = 16384 "
                         "context - 3000 for the reply). Lower it to test whether SHORTER "
                         "prompts raise the valid rate")
+    p.add_argument("--diverse-init", action="store_true",
+                   help="experiment: paradigm-diverse initialization (1 ideation call for K "
+                        "families, M full-rewrite attempts per family into K islands, then "
+                        "halve islands by best score at generations 100 and 200)")
+    p.add_argument("--diverse-init-families", type=int, default=8,
+                   help="number of paradigm families / initial islands for --diverse-init (default 8)")
+    p.add_argument("--diverse-init-attempts", type=int, default=3,
+                   help="full-rewrite attempts per family in the pre-pass (default 3)")
+    p.add_argument("--diverse-init-halving-gens", type=str, default="100,200",
+                   help="comma-separated generations at which active islands are halved (default '100,200')")
     p.add_argument("--export-best-only", action="store_true",
                    help="only write best/ from an existing DB, do not run")
     return p.parse_args()
@@ -133,6 +143,7 @@ def main() -> None:
         llm_kwargs={"temperatures": [float(llm["temperature"])],
                     "max_tokens": int(llm["max_tokens"])},
     )
+    db_kwargs = dict(cfg["db_config"])
     if args.prompt_budget:
         # Same switch for every task; shinka_config.yaml stays untouched.
         evo_kwargs["prompt_budget_enabled"] = True
@@ -140,9 +151,24 @@ def main() -> None:
             evo_kwargs["prompt_budget_max_input_tokens"] = args.prompt_budget_input_tokens
         print("Prompt budget ON: input <= "
               f"{evo_kwargs.get('prompt_budget_max_input_tokens', 13384)} tokens")
+    if args.diverse_init:
+        halving_gens = [
+            int(x.strip()) for x in args.diverse_init_halving_gens.split(",") if x.strip()
+        ]
+        evo_kwargs["diverse_init_enabled"] = True
+        evo_kwargs["diverse_init_num_families"] = args.diverse_init_families
+        evo_kwargs["diverse_init_attempts_per_family"] = args.diverse_init_attempts
+        evo_kwargs["diverse_init_halving_generations"] = halving_gens
+        db_kwargs["diverse_init_enabled"] = True
+        db_kwargs["num_islands"] = args.diverse_init_families
+        db_kwargs["island_halving_generations"] = halving_gens
+        print(
+            f"Diverse init ON: {args.diverse_init_families} families x "
+            f"{args.diverse_init_attempts} attempts ({args.diverse_init_families * args.diverse_init_attempts} "
+            f"pre-pass evals), island halving at gens {halving_gens}"
+        )
     evo_config = EvolutionConfig(**evo_kwargs)
 
-    db_kwargs = dict(cfg["db_config"])
     db_kwargs["db_path"] = str(results_dir / "programs.sqlite")  # Shinka uses this path anyway
     db_config = DatabaseConfig(**db_kwargs)
 

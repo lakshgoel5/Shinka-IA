@@ -1847,6 +1847,466 @@ class ShinkaEvolveRunner:
             logger.info(f"Setup initial program: {initial_program.id}")
             logger.info("Generation 0 completed during setup")
 
+        if getattr(self.evo_config, "diverse_init_enabled", False):
+            await self._run_diverse_init_prepass(initial_program)
+
+    async def _run_diverse_init_prepass(self, seed_program: Program) -> None:
+        """Run paradigm-diverse initialization pre-pass before main evolution.
+
+        1. Ask the LLM once for ~K algorithmically distinct families and deduplicate.
+        2. Make M full-rewrite attempts per family from ``seed_program`` (with up to
+           ``max_patch_resamples`` retries per attempt on parse failure), evaluate
+           each valid candidate as generations 1..N_prepass (consuming from the 500
+           evaluation budget), and assign family i's programs to island i.
+        3. For any island i that received no correct program from its family,
+           insert a non-evaluated fallback copy of ``seed_program`` into island i
+           so every island starts initialized.
+        """
+        from shinka.core.diverse_init import (
+            ParadigmFamily,
+            apply_family_rewrite_patch,
+            build_family_rewrite_prompts,
+            build_ideation_prompts,
+            fallback_paradigm_families,
+            log_diverse_init_event,
+            parse_and_deduplicate_families,
+        )
+        from shinka.prompts import perf_str
+
+        num_families = max(1, int(getattr(self.evo_config, "diverse_init_num_families", 8)))
+        attempts_per_family = max(
+            1, int(getattr(self.evo_config, "diverse_init_attempts_per_family", 3))
+        )
+
+        # Ensure db_config has num_islands == num_families
+        self.db_config.num_islands = num_families
+        self.db.config.num_islands = num_families
+
+        logger.info("=" * 80)
+        logger.info(
+            f"PARADIGM-DIVERSE INIT PRE-PASS: {num_families} families x "
+            f"{attempts_per_family} attempts (budgeted from {self.evo_config.num_generations - 1} total evals)"
+        )
+        logger.info("=" * 80)
+
+        # Step 1: Ideation LLM call (0 evaluations)
+        ideation_started = time.time()
+        ideation_sys, ideation_user = build_ideation_prompts(
+            task_sys_msg=self.evo_config.task_sys_msg,
+            seed_code=seed_program.code,
+            num_families=num_families,
+            language=self.evo_config.language,
+        )
+        ideation_resp = await self.llm.query(
+            msg=ideation_user,
+            system_msg=ideation_sys,
+        )
+        ideation_cost = (ideation_resp.cost or 0.0) if ideation_resp else 0.0
+        self.total_api_cost += ideation_cost
+
+        ideation_text = ideation_resp.content if ideation_resp and ideation_resp.content else ""
+        # Save raw ideation response for inspection
+        ideation_dir = Path(self.results_dir) / "diverse_init_ideation"
+        ideation_dir.mkdir(parents=True, exist_ok=True)
+        await write_file_async(str(ideation_dir / "ideation_response.txt"), ideation_text)
+
+        families = parse_and_deduplicate_families(ideation_text, target_count=num_families)
+        used_fallback_families = False
+        if len(families) < num_families:
+            used_fallback_families = True
+            seen = {f.name for f in families}
+            for fb in fallback_paradigm_families(target_count=num_families * 2):
+                if len(families) >= num_families:
+                    break
+                if fb.name not in seen:
+                    fb.idx = len(families)
+                    families.append(fb)
+                    seen.add(fb.name)
+
+        await write_file_async(
+            str(ideation_dir / "families.json"),
+            json.dumps(
+                [
+                    {
+                        "idx": f.idx,
+                        "name": f.name,
+                        "summary": f.summary,
+                        "key_mechanism": f.key_mechanism,
+                    }
+                    for f in families
+                ],
+                indent=2,
+            ),
+        )
+        log_diverse_init_event(
+            self.results_dir,
+            {
+                "event": "ideation_completed",
+                "elapsed_seconds": round(time.time() - ideation_started, 3),
+                "api_cost": ideation_cost,
+                "num_families": len(families),
+                "used_fallback_families": used_fallback_families,
+                "families": [
+                    {
+                        "idx": f.idx,
+                        "name": f.name,
+                        "summary": f.summary,
+                        "key_mechanism": f.key_mechanism,
+                    }
+                    for f in families
+                ],
+            },
+        )
+        for f in families:
+            logger.info(f"  [Family {f.idx}] {f.name}: {f.summary[:120]}")
+
+        # Step 2: Generate all (family, attempt) candidates and evaluate them
+        seed_perf = perf_str(seed_program.combined_score, seed_program.public_metrics)
+        PlannedAttempt = Tuple[int, ParadigmFamily, int]  # (generation, family, attempt_idx)
+        planned: List[PlannedAttempt] = []
+        gen_cursor = 1
+        for fam in families:
+            for att_idx in range(1, attempts_per_family + 1):
+                if gen_cursor >= self.evo_config.num_generations:
+                    break
+                planned.append((gen_cursor, fam, att_idx))
+                gen_cursor += 1
+
+        proposal_sem = asyncio.Semaphore(max(1, self.max_proposal_jobs))
+        eval_sem = asyncio.Semaphore(max(1, self.max_evaluation_jobs))
+
+        async def _run_one_family_attempt(
+            generation: int, fam: ParadigmFamily, att_idx: int
+        ) -> Optional[Program]:
+            pipeline_started_at = time.time()
+            gen_dir = f"{self.results_dir}/{FOLDER_PREFIX}_{generation}"
+            exec_fname = f"{gen_dir}/main.{self.lang_ext}"
+            eval_results_dir = f"{gen_dir}/results"
+            Path(gen_dir).mkdir(parents=True, exist_ok=True)
+            Path(eval_results_dir).mkdir(parents=True, exist_ok=True)
+
+            sys_msg, user_msg = build_family_rewrite_prompts(
+                task_sys_msg=self.evo_config.task_sys_msg,
+                seed_code=seed_program.code,
+                seed_perf=seed_perf,
+                family=fam,
+                attempt_idx=att_idx,
+                language=self.evo_config.language,
+            )
+
+            api_costs = 0.0
+            patch_applied = False
+            patch_name = f"{fam.name}_v{att_idx}"
+            patch_description = fam.summary
+            patch_txt = None
+            last_err = "Patch generation failed"
+            last_resp = None
+            resample_used = 1
+
+            async with proposal_sem:
+                sampling_started_at = time.time()
+                for resample in range(1, self.evo_config.max_patch_resamples + 1):
+                    resample_used = resample
+                    resp = await self.llm.query(msg=user_msg, system_msg=sys_msg)
+                    last_resp = resp
+                    if not resp or not resp.content:
+                        last_err = "LLM response content was None."
+                        await self._save_patch_attempt_async(
+                            generation=generation,
+                            novelty_attempt=1,
+                            resample_attempt=resample,
+                            patch_attempt=1,
+                            response=resp,
+                            error_msg=last_err,
+                            patch_text=None,
+                            num_applied=0,
+                            patch_name=None,
+                            patch_description=None,
+                            success=False,
+                        )
+                        continue
+
+                    api_costs += resp.cost or 0.0
+                    ext_name = extract_between(resp.content, "<NAME>", "</NAME>", False)
+                    ext_desc = extract_between(
+                        resp.content, "<DESCRIPTION>", "</DESCRIPTION>", False
+                    )
+                    if ext_name and ext_name != "none":
+                        patch_name = str(ext_name).strip()
+                    if ext_desc and ext_desc != "none":
+                        patch_description = str(ext_desc).strip()
+
+                    loop = asyncio.get_event_loop()
+                    res = await loop.run_in_executor(
+                        None,
+                        lambda: apply_family_rewrite_patch(
+                            original_str=seed_program.code,
+                            patch_str=resp.content,
+                            patch_dir=gen_dir,
+                            language=str(self.evo_config.language),
+                        ),
+                    )
+                    _, num_applied, _, err_msg, p_txt, _ = res
+                    if err_msg is None and num_applied > 0:
+                        patch_applied = True
+                        patch_txt = p_txt
+                        await self._save_patch_attempt_async(
+                            generation=generation,
+                            novelty_attempt=1,
+                            resample_attempt=resample,
+                            patch_attempt=1,
+                            response=resp,
+                            error_msg=None,
+                            patch_text=p_txt,
+                            num_applied=num_applied,
+                            patch_name=patch_name,
+                            patch_description=patch_description,
+                            success=True,
+                        )
+                        break
+                    else:
+                        last_err = str(err_msg or "Could not extract code from patch string")
+                        await self._save_patch_attempt_async(
+                            generation=generation,
+                            novelty_attempt=1,
+                            resample_attempt=resample,
+                            patch_attempt=1,
+                            response=resp,
+                            error_msg=last_err,
+                            patch_text=p_txt,
+                            num_applied=0,
+                            patch_name=patch_name,
+                            patch_description=patch_description,
+                            success=False,
+                        )
+                sampling_finished_at = time.time()
+
+            self.total_api_cost += api_costs
+            self.total_proposals_generated += 1
+
+            meta_patch_data = {
+                "api_costs": api_costs,
+                "patch_type": "full",
+                "requested_patch_type": "diverse_init_full",
+                "patch_name": patch_name,
+                "patch_description": patch_description,
+                "paradigm_family_idx": fam.idx,
+                "paradigm_family_name": fam.name,
+                "paradigm_family_summary": fam.summary,
+                "paradigm_attempt_idx": att_idx,
+                "diverse_init_prepass": True,
+                "novelty_attempt": 1,
+                "resample_attempt": resample_used,
+                "patch_attempt": 1,
+                "llm_result": last_resp.to_dict() if last_resp else None,
+            }
+
+            if not patch_applied:
+                logger.warning(
+                    f"[DiverseInit] Gen {generation} (Family {fam.idx} {fam.name}, attempt {att_idx}) "
+                    f"failed to apply patch after {self.evo_config.max_patch_resamples} resamples: {last_err}"
+                )
+                prog = await self._persist_failed_generation(
+                    generation=generation,
+                    exec_fname=exec_fname,
+                    proposal_started_at=pipeline_started_at,
+                    sampling_worker_id=None,
+                    active_proposals_at_start=1,
+                    parent_program=seed_program,
+                    archive_programs=[],
+                    top_k_programs=[],
+                    code_diff=None,
+                    meta_patch_data=meta_patch_data,
+                    code_embedding=None,
+                    embed_cost=0.0,
+                    novelty_cost=0.0,
+                    api_costs=api_costs,
+                    failure_stage="diverse_init_proposal",
+                    failure_reason=last_err,
+                )
+                return prog
+
+            # Evaluate the candidate
+            async with eval_sem:
+                evaluation_started_at = time.time()
+                job_id = await self.scheduler.submit_async_nonblocking(
+                    exec_fname, eval_results_dir
+                )
+                while True:
+                    status = (await self.scheduler.batch_check_status_async([
+                        AsyncRunningJob(
+                            job_id=job_id,
+                            exec_fname=exec_fname,
+                            results_dir=eval_results_dir,
+                            start_time=evaluation_started_at,
+                            proposal_started_at=pipeline_started_at,
+                            evaluation_submitted_at=evaluation_started_at,
+                            generation=generation,
+                        )
+                    ]))[0]
+                    if not status:
+                        break
+                    await asyncio.sleep(0.2)
+                results = await self.scheduler.get_job_results_async(
+                    job_id, eval_results_dir
+                )
+                evaluation_finished_at = time.time()
+
+            correct_val = False
+            combined_score = 0.0
+            public_metrics: Dict[str, Any] = {}
+            private_metrics: Dict[str, Any] = {}
+            text_feedback = ""
+            stdout_log = ""
+            stderr_log = ""
+            if results:
+                correct_val = bool(results.get("correct", {}).get("correct", False))
+                metrics_val = results.get("metrics", {}) or {}
+                combined_score = float(metrics_val.get("combined_score", 0.0) or 0.0)
+                public_metrics = metrics_val.get("public", {}) or {}
+                private_metrics = metrics_val.get("private", {}) or {}
+                text_feedback = metrics_val.get("text_feedback", "") or ""
+                stdout_log = truncate_log_tail(
+                    results.get("stdout_log", ""),
+                    self.db_config.max_stdout_log_chars,
+                )
+                stderr_log = results.get("stderr_log", "")
+
+            postprocess_started_at = time.time()
+            cand_code = await self._read_file_async(exec_fname) or ""
+            prog_meta = with_pipeline_timing(
+                {
+                    **meta_patch_data,
+                    "embed_cost": 0.0,
+                    "novelty_cost": 0.0,
+                    "stdout_log": stdout_log,
+                    "stderr_log": stderr_log,
+                    "source_job_id": f"diverse_init:{generation}",
+                    "source_generation": generation,
+                },
+                pipeline_started_at=pipeline_started_at,
+                sampling_started_at=sampling_started_at,
+                sampling_finished_at=sampling_finished_at,
+                evaluation_started_at=evaluation_started_at,
+                evaluation_finished_at=evaluation_finished_at,
+                postprocess_started_at=postprocess_started_at,
+                postprocess_finished_at=time.time(),
+            )
+            program = Program(
+                id=str(uuid.uuid4()),
+                code=cand_code,
+                generation=generation,
+                correct=correct_val,
+                combined_score=combined_score,
+                public_metrics=public_metrics,
+                private_metrics=private_metrics,
+                text_feedback=text_feedback,
+                timestamp=datetime.now().timestamp(),
+                parent_id=seed_program.id,
+                island_idx=fam.idx,
+                code_diff=patch_txt,
+                metadata=prog_meta,
+            )
+            await self.async_db.add_program_async(
+                program,
+                parent_id=seed_program.id,
+                code_diff=patch_txt,
+                meta_patch_data=meta_patch_data,
+                verbose=self.verbose,
+                defer_maintenance=False,
+            )
+            logger.info(
+                f"[DiverseInit] Gen {generation} | Island {fam.idx} ({fam.name} v{att_idx}) "
+                f"-> correct={correct_val}, score={combined_score:.4f}"
+            )
+            return program
+
+        # Launch all planned pre-pass tasks concurrently (bounded by proposal_sem & eval_sem)
+        prepass_programs = await asyncio.gather(
+            *[
+                _run_one_family_attempt(gen, fam, att_idx)
+                for (gen, fam, att_idx) in planned
+            ]
+        )
+
+        # Summarize per-family outcomes and seed fallback for any island with 0 correct programs
+        family_summaries: List[Dict[str, Any]] = []
+        for fam in families:
+            fam_progs = [
+                p
+                for p in prepass_programs
+                if p is not None and p.island_idx == fam.idx
+            ]
+            correct_progs = [p for p in fam_progs if p.correct]
+            best_prog = (
+                max(correct_progs, key=lambda p: p.combined_score or 0.0)
+                if correct_progs
+                else None
+            )
+            fallback_copy_id = None
+            if not correct_progs and fam.idx > 0:
+                # Copy seed program onto this island so it is initialized for sampling
+                def _copy_seed_for_island(idx: int) -> str:
+                    thread_db = ProgramDatabase(
+                        self.db.config,
+                        embedding_model=self.evo_config.embedding_model,
+                    )
+                    try:
+                        return thread_db.island_manager.copy_program_to_single_island(
+                            seed_program,
+                            idx,
+                            extra_metadata={
+                                "paradigm_family_idx": fam.idx,
+                                "paradigm_family_name": fam.name,
+                                "diverse_init_seed_fallback": True,
+                            },
+                        )
+                    finally:
+                        thread_db.close()
+
+                loop = asyncio.get_event_loop()
+                fallback_copy_id = await loop.run_in_executor(
+                    None, _copy_seed_for_island, fam.idx
+                )
+
+            summary_item = {
+                "family_idx": fam.idx,
+                "family_name": fam.name,
+                "attempts": len(fam_progs),
+                "n_correct": len(correct_progs),
+                "best_program_id": best_prog.id if best_prog else None,
+                "best_score": best_prog.combined_score if best_prog else None,
+                "fallback_seed_copy_id": fallback_copy_id,
+            }
+            family_summaries.append(summary_item)
+            logger.info(
+                f"  [Family {fam.idx} Summary] {fam.name}: "
+                f"{len(correct_progs)}/{len(fam_progs)} correct, "
+                f"best_score={best_prog.combined_score if best_prog else 'N/A (seed fallback)'}"
+            )
+
+        await self._update_best_solution_async()
+        await self._update_completed_generations()
+        self.next_generation_to_submit = gen_cursor
+        self._record_progress()
+
+        log_diverse_init_event(
+            self.results_dir,
+            {
+                "event": "prepass_completed",
+                "prepass_generations": len(planned),
+                "next_generation_to_submit": self.next_generation_to_submit,
+                "completed_generations": self.completed_generations,
+                "family_summaries": family_summaries,
+            },
+        )
+        logger.info("=" * 80)
+        logger.info(
+            f"PARADIGM-DIVERSE PRE-PASS COMPLETE: {len(planned)} evals used, "
+            f"main evolution starting at generation {self.next_generation_to_submit}"
+        )
+        logger.info("=" * 80)
+
     async def _verify_database_ready(self):
         """Verify that the database is ready for sampling with programs."""
         if self.verbose:
@@ -4092,6 +4552,7 @@ class ShinkaEvolveRunner:
                 text_feedback=failure_reason,
                 timestamp=datetime.now().timestamp(),
                 parent_id=parent_program.id if parent_program else None,
+                island_idx=(meta_patch_data or {}).get("paradigm_family_idx"),
                 archive_inspiration_ids=[p.id for p in archive_programs],
                 top_k_inspiration_ids=[p.id for p in top_k_programs],
                 code_diff=code_diff,
@@ -5065,6 +5526,9 @@ class ShinkaEvolveRunner:
 
     async def _count_completed_generations_from_db(self) -> int:
         """Count persisted completed generations, excluding island copies."""
+        if getattr(self.evo_config, "diverse_init_enabled", False):
+            persisted_gens = await self.async_db.get_persisted_generation_ids_async()
+            return min(len(persisted_gens), self.evo_config.num_generations)
         total_programs = await self.async_db.get_total_program_count_async()
         island_copies = max(0, getattr(self.db_config, "num_islands", 1) - 1)
         completed_generations = max(0, total_programs - island_copies)

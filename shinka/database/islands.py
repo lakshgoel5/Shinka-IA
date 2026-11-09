@@ -33,50 +33,70 @@ class IslandStrategy(ABC):
         """Assign an island to a program."""
         pass
 
+    def get_retired_islands(self) -> set[int]:
+        """Get set of retired island indices from metadata_store."""
+        try:
+            self.cursor.execute(
+                "SELECT value FROM metadata_store WHERE key = 'retired_islands'"
+            )
+            row = self.cursor.fetchone()
+            if row and row["value"]:
+                return {int(x) for x in json.loads(row["value"])}
+        except Exception:
+            pass
+        return set()
+
     def get_initialized_islands(self) -> List[int]:
-        """Get list of islands that have correct programs.
+        """Get list of active (non-retired) islands that have correct programs.
         Default implementation for base class."""
+        retired = self.get_retired_islands()
         self.cursor.execute(
             """SELECT DISTINCT island_idx FROM programs
                 WHERE correct = 1 AND island_idx IS NOT NULL"""
         )
-        islands_with_correct = {
+        islands_with_correct = [
             row["island_idx"]
             for row in self.cursor.fetchall()
-            if row["island_idx"] is not None
-        }
-        return list(islands_with_correct)
+            if row["island_idx"] is not None and row["island_idx"] not in retired
+        ]
+        if islands_with_correct:
+            return sorted(set(islands_with_correct))
+        # Fallback if all initialized islands were somehow marked retired
+        self.cursor.execute(
+            """SELECT DISTINCT island_idx FROM programs
+                WHERE correct = 1 AND island_idx IS NOT NULL"""
+        )
+        return sorted(
+            {
+                row["island_idx"]
+                for row in self.cursor.fetchall()
+                if row["island_idx"] is not None
+            }
+        )
 
 
 class DefaultIslandAssignmentStrategy(IslandStrategy):
     """Default strategy for assigning programs to islands."""
 
-    def get_initialized_islands(self) -> List[int]:
-        self.cursor.execute(
-            """SELECT DISTINCT island_idx FROM programs
-                WHERE correct = 1 AND island_idx IS NOT NULL"""
-        )
-        islands_with_correct = {
-            row["island_idx"]
-            for row in self.cursor.fetchall()
-            if row["island_idx"] is not None
-        }
-        return list(islands_with_correct)
-
     def assign_island(self, program: Any) -> None:
         """
         Assigns an island index to a program.
+        - Respects a pre-assigned island_idx (e.g. from paradigm-diverse init).
         - Children are placed on the same island as their parents.
         - Initial correct programs are distributed one per island.
         - Other initial programs are placed randomly, preferring empty islands.
         """
+        if program.island_idx is not None:
+            return
+
         num_islands = getattr(self.config, "num_islands", 0)
         if num_islands <= 0:
             program.island_idx = 0
             return
 
         # Check for uninitialized islands (islands with no programs at all)
-        islands_with_correct = self.get_initialized_islands()
+        retired = self.get_retired_islands()
+        islands_with_correct = set(self.get_initialized_islands()) | retired
         islands_without_correct = [
             i for i in range(num_islands) if i not in islands_with_correct
         ]
@@ -102,8 +122,11 @@ class DefaultIslandAssignmentStrategy(IslandStrategy):
                 )
                 return
 
-        # Final fallback: assign to a random island
-        program.island_idx = random.randint(0, num_islands - 1)
+        # Final fallback: assign to a random active island
+        active_islands = [i for i in range(num_islands) if i not in retired] or list(
+            range(num_islands)
+        )
+        program.island_idx = random.choice(active_islands)
         logger.debug(
             f"Assigned program {program.id} to random island "
             f"{program.island_idx} (all assignment strategies exhausted)"
@@ -113,26 +136,18 @@ class DefaultIslandAssignmentStrategy(IslandStrategy):
 class CopyInitialProgramIslandStrategy(IslandStrategy):
     """Strategy that copies the initial program to each island."""
 
-    def get_initialized_islands(self) -> List[int]:
-        self.cursor.execute(
-            """SELECT DISTINCT island_idx FROM programs
-                WHERE correct = 1 AND island_idx IS NOT NULL"""
-        )
-        islands_with_correct = {
-            row["island_idx"]
-            for row in self.cursor.fetchall()
-            if row["island_idx"] is not None
-        }
-        return list(islands_with_correct)
-
     def assign_island(self, program: Any) -> None:
         """
         Assigns an island index to a program.
+        - Respects a pre-assigned island_idx (e.g. from paradigm-diverse init).
         - Children are placed on the same island as their parents.
         - For the first program added, it gets assigned to island 0 and copies
-          are created for all other islands.
+          are created for all other islands (unless diverse_init_enabled).
         - Other programs follow normal assignment rules.
         """
+        if program.island_idx is not None:
+            return
+
         num_islands = getattr(self.config, "num_islands", 0)
         if num_islands <= 0:
             program.island_idx = 0
@@ -144,6 +159,12 @@ class CopyInitialProgramIslandStrategy(IslandStrategy):
         if program_count == 0:
             # This is the first program - assign to island 0
             program.island_idx = 0
+            if getattr(self.config, "diverse_init_enabled", False):
+                logger.debug(
+                    f"Assigned seed program {program.id} to island 0 "
+                    "(diverse_init_enabled: skipping identical copies for other islands)"
+                )
+                return
             logger.debug(
                 f"Assigned first program {program.id} to island 0, "
                 "will create copies for other islands"
@@ -170,7 +191,8 @@ class CopyInitialProgramIslandStrategy(IslandStrategy):
                 return
 
         # Check for uninitialized islands (islands with no correct programs)
-        islands_with_correct = self.get_initialized_islands()
+        retired = self.get_retired_islands()
+        islands_with_correct = set(self.get_initialized_islands()) | retired
         islands_without_correct = [
             i for i in range(num_islands) if i not in islands_with_correct
         ]
@@ -182,8 +204,11 @@ class CopyInitialProgramIslandStrategy(IslandStrategy):
             )
             return
 
-        # Final fallback: assign to a random island
-        program.island_idx = random.randint(0, num_islands - 1)
+        # Final fallback: assign to a random active island
+        active_islands = [i for i in range(num_islands) if i not in retired] or list(
+            range(num_islands)
+        )
+        program.island_idx = random.choice(active_islands)
         logger.debug(
             f"Assigned program {program.id} to random island "
             f"{program.island_idx} (all assignment strategies exhausted)"
@@ -202,6 +227,19 @@ class IslandMigrationStrategy(ABC):
         self.cursor = cursor
         self.conn = conn
         self.config = config
+
+    def get_retired_islands(self) -> set[int]:
+        """Get set of retired island indices from metadata_store."""
+        try:
+            self.cursor.execute(
+                "SELECT value FROM metadata_store WHERE key = 'retired_islands'"
+            )
+            row = self.cursor.fetchone()
+            if row and row["value"]:
+                return {int(x) for x in json.loads(row["value"])}
+        except Exception:
+            pass
+        return set()
 
     @abstractmethod
     def perform_migration(self, current_generation: int) -> bool:
@@ -225,14 +263,19 @@ class ElitistMigrationStrategy(IslandMigrationStrategy):
         if num_islands < 2 or migration_rate <= 0:
             return False  # No migration needed
 
+        retired = self.get_retired_islands()
+        active_islands = [i for i in range(num_islands) if i not in retired]
+        if len(active_islands) < 2:
+            return False
+
         logger.info(f"Performing island migration at generation {current_generation}")
 
         migrations_summary = defaultdict(lambda: defaultdict(list))
         # Track all programs selected for migration
         all_migrated_programs = set()
 
-        # For each island, select migrants to move
-        for source_idx in range(num_islands):
+        # For each active island, select migrants to move
+        for source_idx in active_islands:
             # Count programs in this island
             self.cursor.execute(
                 "SELECT COUNT(*) FROM programs WHERE island_idx = ?",
@@ -246,8 +289,8 @@ class ElitistMigrationStrategy(IslandMigrationStrategy):
             # Number of programs to migrate
             num_migrants = max(1, int(island_size * migration_rate))
 
-            # Select destination islands (all except source)
-            dest_islands = [i for i in range(num_islands) if i != source_idx]
+            # Select destination islands (all active except source)
+            dest_islands = [i for i in active_islands if i != source_idx]
             if not dest_islands:
                 continue
 
@@ -533,17 +576,153 @@ class CombinedIslandManager:
         row = self.cursor.fetchone()
         return row["island_idx"] if row else None
 
+    def get_retired_islands(self) -> set[int]:
+        """Get set of retired island indices from metadata_store."""
+        return self.assignment_strategy.get_retired_islands()
+
     def get_initialized_islands(self) -> List[int]:
-        """Get list of islands that have correct programs."""
+        """Get list of active islands that have correct programs."""
         return self.assignment_strategy.get_initialized_islands()
 
     def are_all_islands_initialized(self) -> bool:
-        """Check if all islands have at least one correct program."""
+        """Check if all active islands have at least one correct program."""
         num_islands = getattr(self.config, "num_islands", 0)
         if num_islands <= 0:
             return True
+        retired = self.get_retired_islands()
+        active_target = len([i for i in range(num_islands) if i not in retired])
+        if active_target <= 0:
+            return True
         initialized_islands = self.get_initialized_islands()
-        return len(initialized_islands) >= num_islands
+        return len(initialized_islands) >= active_target
+
+    def perform_halving_if_due(
+        self, current_generation: int
+    ) -> Optional[Dict[str, Any]]:
+        """Halve active islands by best correct score if a halving threshold
+        has been reached and not yet executed.
+
+        Returns a summary dict if halving occurred, else None.
+        """
+        thresholds = list(getattr(self.config, "island_halving_generations", None) or [])
+        if not thresholds:
+            return None
+
+        try:
+            self.cursor.execute(
+                "SELECT value FROM metadata_store WHERE key = 'completed_halving_generations'"
+            )
+            row = self.cursor.fetchone()
+            completed = set(json.loads(row["value"])) if row and row["value"] else set()
+        except Exception:
+            completed = set()
+
+        due = [t for t in sorted(thresholds) if current_generation >= t and t not in completed]
+        if not due:
+            return None
+
+        threshold = due[0]
+        retired = self.get_retired_islands()
+        active_islands = sorted(
+            set(self.get_initialized_islands())
+            | {
+                i
+                for i in range(getattr(self.config, "num_islands", 0))
+                if i not in retired
+            }
+        )
+        active_islands = [i for i in active_islands if i not in retired]
+
+        if len(active_islands) <= 1:
+            completed.add(threshold)
+            self.cursor.execute(
+                "INSERT OR REPLACE INTO metadata_store (key, value) VALUES (?, ?)",
+                ("completed_halving_generations", json.dumps(sorted(completed))),
+            )
+            self.conn.commit()
+            return None
+
+        # Rank each active island by (best_correct_score, mean_correct_score, -island_idx)
+        island_stats: List[Dict[str, Any]] = []
+        for idx in active_islands:
+            self.cursor.execute(
+                """
+                SELECT COUNT(*) AS n_correct,
+                       MAX(combined_score) AS best_score,
+                       AVG(combined_score) AS mean_score
+                FROM programs
+                WHERE island_idx = ? AND correct = 1
+                """,
+                (idx,),
+            )
+            r = self.cursor.fetchone()
+            n_correct = int(r["n_correct"] or 0) if r else 0
+            best_score = (
+                float(r["best_score"])
+                if r and r["best_score"] is not None
+                else -float("inf")
+            )
+            mean_score = (
+                float(r["mean_score"])
+                if r and r["mean_score"] is not None
+                else -float("inf")
+            )
+            island_stats.append(
+                {
+                    "island_idx": idx,
+                    "n_correct": n_correct,
+                    "best_score": best_score,
+                    "mean_score": mean_score,
+                }
+            )
+
+        island_stats.sort(
+            key=lambda s: (s["best_score"], s["mean_score"], -s["island_idx"]),
+            reverse=True,
+        )
+        keep_count = max(1, len(island_stats) // 2)
+        kept = [s["island_idx"] for s in island_stats[:keep_count]]
+        newly_retired = [s["island_idx"] for s in island_stats[keep_count:]]
+
+        new_retired_set = sorted(retired | set(newly_retired))
+        completed.add(threshold)
+
+        self.cursor.execute(
+            "INSERT OR REPLACE INTO metadata_store (key, value) VALUES (?, ?)",
+            ("retired_islands", json.dumps(new_retired_set)),
+        )
+        self.cursor.execute(
+            "INSERT OR REPLACE INTO metadata_store (key, value) VALUES (?, ?)",
+            ("completed_halving_generations", json.dumps(sorted(completed))),
+        )
+        self.conn.commit()
+
+        summary = {
+            "event": "island_halving",
+            "threshold_generation": threshold,
+            "triggered_at_generation": current_generation,
+            "active_before": active_islands,
+            "kept_islands": kept,
+            "newly_retired_islands": newly_retired,
+            "all_retired_islands": new_retired_set,
+            "island_rankings": [
+                {
+                    **s,
+                    "best_score": (
+                        None if s["best_score"] == -float("inf") else s["best_score"]
+                    ),
+                    "mean_score": (
+                        None if s["mean_score"] == -float("inf") else s["mean_score"]
+                    ),
+                }
+                for s in island_stats
+            ],
+        }
+        logger.info(
+            f"🏝️ Island halving at gen {current_generation} (threshold {threshold}): "
+            f"kept islands {kept}, retired islands {newly_retired}"
+        )
+        return summary
 
     def should_schedule_migration(self, program: Any) -> bool:
         """Check if migration should be scheduled based on program
@@ -592,13 +771,92 @@ class CombinedIslandManager:
             num_islands = getattr(self.config, "num_islands", 0)
             return f"0 programs in {num_islands} islands"
 
+        retired = self.get_retired_islands()
         island_display = []
         for island_idx, count in sorted(populations.items()):
             island_color = f"color({30 + island_idx % 220})"
+            suffix = " (retired)" if island_idx in retired else ""
             island_display.append(
-                f"[{island_color}]I{island_idx}: {count}[/{island_color}]"
+                f"[{island_color}]I{island_idx}: {count}{suffix}[/{island_color}]"
             )
         return " | ".join(island_display)
+
+    def copy_program_to_single_island(
+        self, program: Any, island_idx: int, extra_metadata: Optional[Dict[str, Any]] = None
+    ) -> str:
+        """Copy a program (e.g. seed fallback) onto one specific island without
+        burning an evaluation. Marks ``_is_island_copy = True`` so budget
+        accounting treats it identically to initial island copies."""
+        new_id = str(uuid.uuid4())
+        copy_metadata = program.metadata.copy() if program.metadata else {}
+        copy_metadata.pop("_needs_island_copies", None)
+        copy_metadata["_is_island_copy"] = True
+        copy_metadata["_original_program_id"] = program.id
+        if extra_metadata:
+            copy_metadata.update(extra_metadata)
+        public_metrics_json = json.dumps(program.public_metrics or {})
+        private_metrics_json = json.dumps(program.private_metrics or {})
+        metadata_json = json.dumps(copy_metadata)
+        archive_insp_ids_json = json.dumps(program.archive_inspiration_ids or [])
+        top_k_insp_ids_json = json.dumps(program.top_k_inspiration_ids or [])
+        embedding_json = json.dumps(program.embedding or [])
+        embedding_pca_2d_json = json.dumps(program.embedding_pca_2d or [])
+        embedding_pca_3d_json = json.dumps(program.embedding_pca_3d or [])
+        migration_history_json = json.dumps(program.migration_history or [])
+        text_feedback_str = program.text_feedback
+        if isinstance(text_feedback_str, list):
+            text_feedback_str = "\n".join(text_feedback_str)
+        elif text_feedback_str is None:
+            text_feedback_str = ""
+        self.cursor.execute(
+            """
+            INSERT INTO programs
+               (id, code, language, parent_id, archive_inspiration_ids,
+                top_k_inspiration_ids, generation, timestamp, code_diff,
+                combined_score, public_metrics, private_metrics,
+                text_feedback, complexity, embedding, embedding_pca_2d,
+                embedding_pca_3d, embedding_cluster_id, correct,
+                children_count, metadata, island_idx, migration_history)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                       ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                new_id,
+                program.code,
+                program.language,
+                program.parent_id,
+                archive_insp_ids_json,
+                top_k_insp_ids_json,
+                program.generation,
+                program.timestamp,
+                program.code_diff,
+                program.combined_score,
+                public_metrics_json,
+                private_metrics_json,
+                text_feedback_str,
+                program.complexity,
+                embedding_json,
+                embedding_pca_2d_json,
+                embedding_pca_3d_json,
+                program.embedding_cluster_id,
+                program.correct,
+                program.children_count,
+                metadata_json,
+                island_idx,
+                migration_history_json,
+            ),
+        )
+        if program.correct:
+            self.cursor.execute(
+                "INSERT OR IGNORE INTO archive (program_id) VALUES (?)",
+                (new_id,),
+            )
+        self.conn.commit()
+        logger.info(
+            f"Created seed fallback copy {new_id[:8]}... of program "
+            f"{program.id[:8]}... for island {island_idx}"
+        )
+        return new_id
 
     def copy_program_to_islands(self, program: Any) -> List[str]:
         """
