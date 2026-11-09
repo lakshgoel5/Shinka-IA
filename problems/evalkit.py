@@ -78,17 +78,17 @@ def _kill(p):
 def _finish(status, payload, wall, limit, grace):
     if status == "timeout":
         return {"status": "timeout", "score": MIN_SCORE, "program_time": wall,
-                "error": f"no result within {limit}s (+{grace}s grace); process killed"}
+                "error": f"no result within {limit}s (+{grace}s grace); process killed", "diag": None}
     if status == "error":
-        return {"status": "error", "score": MIN_SCORE, "program_time": None, "error": payload}
+        return {"status": "error", "score": MIN_SCORE, "program_time": None, "error": payload, "diag": None}
     pt = float(payload.get("program_time") or 0.0)
     if pt > limit:
         return {"status": "timeout", "score": MIN_SCORE, "program_time": pt,
-                "error": f"program took {pt:.2f}s > {limit}s"}
+                "error": f"program took {pt:.2f}s > {limit}s", "diag": None}
     score = float(payload["score"])
     if score != score or score < 0:  # NaN or negative -> failure
-        return {"status": "error", "score": MIN_SCORE, "program_time": pt, "error": f"bad score {score}"}
-    return {"status": "ok", "score": score, "program_time": pt, "error": None}
+        return {"status": "error", "score": MIN_SCORE, "program_time": pt, "error": f"bad score {score}", "diag": None}
+    return {"status": "ok", "score": score, "program_time": pt, "error": None, "diag": payload.get("diag")}
 
 
 def run_instances(fn, args_list, limit: float, grace: float, parallel: int = 1) -> list:
@@ -157,9 +157,12 @@ def summarize(results: list[dict], labels: list[str] | None = None, **extra):
         "n_timeout": float(sum(r["status"] == "timeout" for r in results)),
         **extra,
     }
-    lines = [f"{lab}: {r['status']}, score={r['score']:.6g}"
-             + ("" if r["status"] == "ok" else f" ({str(r['error']).split(' | ')[0][:200]})")
-             for lab, r in zip(labels, results)]
+    lines = [
+        f"{lab}: {r['status']}, score={r['score']:.6g}"
+        + (f" [{r['diag']}]" if r.get("status") == "ok" and r.get("diag") else "")
+        + ("" if r["status"] == "ok" else f" ({str(r['error']).split(' | ')[0][:220]})")
+        for lab, r in zip(labels, results)
+    ]
     return metrics, "Per-instance results:\n" + "\n".join(lines)
 
 

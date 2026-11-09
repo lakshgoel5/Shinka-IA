@@ -72,6 +72,12 @@ class EvolutionConfig:
     prompt_budget_chars_per_token: float = 2.6  # conservative for Qwen on code
     prompt_budget_min_history_keep: int = 1  # newest inspirations kept by level 1
     prompt_budget_tokenizer: Optional[str] = None  # HF tokenizer path for exact counts
+
+    # Evaluator diagnostics (~150 tokens) + never-trimmed pitfalls ledger (top ~5
+    # deduplicated failure reasons) experiment (shinka/core/evaluator_diagnostics.py).
+    evaluator_diagnosis_enabled: bool = False
+    evaluator_diagnosis_max_chars: int = 520
+    pitfalls_ledger_top_k: int = 5
     enable_controlled_oversubscription: bool = False
     proposal_target_mode: str = "adaptive"
     proposal_target_min_samples: int = 5

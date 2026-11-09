@@ -458,6 +458,12 @@ class ShinkaEvolveRunner:
             prompt_budget_chars_per_token=evo_config.prompt_budget_chars_per_token,
             prompt_budget_min_history_keep=evo_config.prompt_budget_min_history_keep,
             prompt_budget_tokenizer=evo_config.prompt_budget_tokenizer,
+            evaluator_diagnosis_enabled=getattr(
+                evo_config, "evaluator_diagnosis_enabled", False
+            ),
+            evaluator_diagnosis_max_chars=getattr(
+                evo_config, "evaluator_diagnosis_max_chars", 520
+            ),
         )
 
         # Meta summarizer (create both sync and async versions)
@@ -3684,6 +3690,20 @@ class ShinkaEvolveRunner:
         original_task_sys_msg = self.prompt_sampler.task_sys_msg
 
         try:
+            pitfalls_ledger_entries = []
+            pitfalls_ledger_section = None
+            if getattr(self.evo_config, "evaluator_diagnosis_enabled", False):
+                if hasattr(self.async_db, "get_pitfalls_ledger_async"):
+                    top_k_pitfalls = int(
+                        getattr(self.evo_config, "pitfalls_ledger_top_k", 5)
+                    )
+                    (
+                        pitfalls_ledger_entries,
+                        pitfalls_ledger_section,
+                    ) = await self.async_db.get_pitfalls_ledger_async(
+                        top_k=top_k_pitfalls
+                    )
+
             # Get system prompt (potentially evolved)
             current_sys_prompt, current_prompt_id = self._get_current_system_prompt()
 
@@ -3697,6 +3717,7 @@ class ShinkaEvolveRunner:
                 archive_inspirations=archive_programs,
                 top_k_inspirations=top_k_programs,
                 meta_recommendations=meta_recs,
+                pitfalls_ledger_section=pitfalls_ledger_section,
             )
 
             # Restore original task_sys_msg
@@ -4635,6 +4656,36 @@ class ShinkaEvolveRunner:
                     logger.warning(
                         f"Apply-stage metadata persistence error for {job.job_id}: {e}"
                     )
+
+        if getattr(self.evo_config, "evaluator_diagnosis_enabled", False):
+            from shinka.core.evaluator_diagnostics import (
+                format_compact_diagnostics,
+                log_evaluator_diagnosis_event,
+            )
+
+            meta = program.metadata or {}
+            log_evaluator_diagnosis_event(
+                self.results_dir,
+                {
+                    "generation": program.generation,
+                    "program_id": program.id,
+                    "parent_id": program.parent_id,
+                    "patch_type": meta.get("patch_type"),
+                    "correct": program.correct,
+                    "combined_score": program.combined_score,
+                    "best_score_ever": getattr(self.db, "best_score_ever", None),
+                    "is_new_best": bool(
+                        program.correct
+                        and getattr(self.db, "best_program_id", None) == program.id
+                    ),
+                    "compact_diagnostics": format_compact_diagnostics(
+                        program.text_feedback,
+                        max_chars=getattr(
+                            self.evo_config, "evaluator_diagnosis_max_chars", 520
+                        ),
+                    ).strip(),
+                },
+            )
 
         self._log_program_to_wandb(program)
         logger.info(

@@ -1278,6 +1278,45 @@ class AsyncProgramDatabase:
             logger.error(f"Error in compute_percentile_async: {e}")
             return 0.5  # Return neutral percentile on error
 
+    async def get_pitfalls_ledger_async(
+        self, top_k: int = 5
+    ) -> Tuple[List[Dict[str, Any]], str]:
+        """Return (ledger_entries, formatted_section) of the top-k deduplicated
+        failure reasons across all incorrect programs in the database."""
+        op_id = self._debug_track_start("get_pitfalls_ledger_async")
+        try:
+            loop = asyncio.get_event_loop()
+
+            def _query_pitfalls():
+                thread_db = None
+                try:
+                    from shinka.core.evaluator_diagnostics import build_pitfalls_ledger
+                    from .dbase import ProgramDatabase
+
+                    thread_db = ProgramDatabase(self.sync_db.config, read_only=True)
+                    thread_db.cursor.execute(
+                        "SELECT text_feedback, metadata FROM programs WHERE correct = 0 ORDER BY generation ASC"
+                    )
+                    rows = [
+                        (r["text_feedback"], r["metadata"])
+                        for r in thread_db.cursor.fetchall()
+                    ]
+                    return build_pitfalls_ledger(rows, top_k=top_k)
+                finally:
+                    if thread_db:
+                        try:
+                            thread_db.close()
+                        except Exception:
+                            pass
+
+            res = await loop.run_in_executor(self.executor, _query_pitfalls)
+            self._debug_track_end(op_id, success=True)
+            return res
+        except Exception as e:
+            self._debug_track_end(op_id, success=False)
+            logger.warning(f"Failed to query pitfalls ledger: {e}")
+            return [], ""
+
     # Delegate other methods to sync database
     def __getattr__(self, name):
         """Delegate unknown methods to sync database."""

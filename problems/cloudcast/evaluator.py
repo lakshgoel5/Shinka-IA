@@ -60,7 +60,22 @@ def _run(program, cfg):
                    "num_partitions": bc.num_partitions, "generated_path": bc.paths}, f)
     _, cost = BCSimulator(2, f"evals/{name}").evaluate_path(
         out, {k_: v for k_, v in cfg.items() if not k_.startswith("_")})
-    return {"score": 1.0 / (1.0 + float(cost)), "program_time": dt}
+    # Compute overlay sharing & hop diagnostics
+    edge_parts: dict[tuple[str, str], set[str]] = {}
+    total_hops = 0
+    n_paths = 0
+    for dst in dsts:
+        for p_id, edges in (bc.paths.get(dst) or {}).items():
+            if edges:
+                n_paths += 1
+                total_hops += len(edges)
+                for e in edges:
+                    edge_parts.setdefault((e[0], e[1]), set()).add(str(p_id))
+    unique_edges = len(edge_parts)
+    avg_hops = total_hops / max(1, n_paths)
+    shared_edges = sum(1 for parts in edge_parts.values() if len(parts) < total_hops / max(1, unique_edges))
+    diag = f"cost=${float(cost):.2f}, avg_hops={avg_hops:.2f}, unique_edges={unique_edges}, runtime={dt:.2f}s"
+    return {"score": 1.0 / (1.0 + float(cost)), "program_time": dt, "diag": diag}
 
 
 def evaluate(program_path, split="train"):

@@ -23,14 +23,18 @@ set -euo pipefail
 PROJ="/home/cse/btech/cs1230848/Sem7/COL870/project"
 ROOT="$PROJ/COL870_Research"
 PY="$ROOT/.venv/bin/python"
-LOG="$ROOT/jobs/logs/shinka"
+SUFFIX="${EXP_SUFFIX:-evaluator_diagnosis}"
+LOG_DIR="$ROOT/jobs/logs/shinka/${SUFFIX}"
+LOG_FILE="$LOG_DIR/${PROBLEM}.log"
 ENDPOINT_FILE="$PROJ/jobs/vllm_endpoint.txt"
-SUFFIX=baseline; [ -n "${PROMPT_BUDGET:-}" ] && SUFFIX=budget
 OUT="${OUTPUT:-$ROOT/outputs/shinka/${PROBLEM}_${SUFFIX}}"
 cd "$ROOT"
-mkdir -p "$LOG"
+mkdir -p "$LOG_DIR"
+exec >> "$LOG_FILE" 2>&1
 
-echo "=== $PBS_JOBID on $(hostname)  PROBLEM=$PROBLEM  $(date)"
+echo "=== $PBS_JOBID on $(hostname)  EXP=$SUFFIX  PROBLEM=$PROBLEM  $(date)"
+echo "=== Output dir: $OUT"
+echo "=== Log file:   $LOG_FILE"
 
 for i in $(seq 1 180); do
   [ -s "$ENDPOINT_FILE" ] && break
@@ -54,10 +58,17 @@ export PYTHONUNBUFFERED=1 EVAL_PARALLEL=4
   exit 1
 }
 
-ARGS=("$PROBLEM" --output "$OUT" --api-base "$API_BASE")
+ARGS=("$PROBLEM" --output "$OUT" --api-base "$API_BASE" --prompt-budget --evaluator-diagnosis)
 [ -n "${ITERS:-}" ] && ARGS+=(--iterations "$ITERS")
-# Prompt-budget experiment: -v PROMPT_BUDGET=1 [,BUDGET_TOKENS=<n>]
-[ -n "${PROMPT_BUDGET:-}" ] && ARGS+=(--prompt-budget)
 [ -n "${BUDGET_TOKENS:-}" ] && ARGS+=(--prompt-budget-input-tokens "$BUDGET_TOKENS")
+[ -n "${DIAG_CHARS:-}" ] && ARGS+=(--evaluator-diagnosis-max-chars "$DIAG_CHARS")
+[ -n "${PITFALLS_K:-}" ] && ARGS+=(--pitfalls-ledger-top-k "$PITFALLS_K")
 
 "$PY" run_shinka.py "${ARGS[@]}"
+
+# for p in prism cloudcast signal_processing; do
+#   qsub -v PROBLEM=$p -l walltime=05:00:00 jobs/run_shinka_shared.pbs
+# done
+# for p in heilbronn_triangle circle_packing_rect; do
+#   qsub -v PROBLEM=$p -l walltime=10:00:00 jobs/run_shinka_shared.pbs
+# done

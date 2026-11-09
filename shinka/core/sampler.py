@@ -49,6 +49,8 @@ class PromptSampler:
         prompt_budget_chars_per_token: float = 2.6,
         prompt_budget_min_history_keep: int = 1,
         prompt_budget_tokenizer: Optional[str] = None,
+        evaluator_diagnosis_enabled: bool = False,
+        evaluator_diagnosis_max_chars: int = 520,
     ):
         if patch_types is None:
             patch_types = default_patch_types()
@@ -71,6 +73,8 @@ class PromptSampler:
         self.context_builder = InspirationContextBuilder(
             sort_order=inspiration_sort_order
         )
+        self.evaluator_diagnosis_enabled = evaluator_diagnosis_enabled
+        self.evaluator_diagnosis_max_chars = evaluator_diagnosis_max_chars
 
         # Prompt budgeting (opt-in, see shinka/core/prompt_budget.py). When enabled,
         # sample()/sample_fix() keep the input under the token budget by dropping
@@ -117,6 +121,7 @@ class PromptSampler:
         archive_inspirations: List[Program],
         top_k_inspirations: List[Program],
         meta_recommendations: Optional[str] = None,
+        pitfalls_ledger_section: Optional[str] = None,
     ) -> Tuple[str, str, str]:
         if self.task_sys_msg is None:
             sys_msg = BASE_SYSTEM_MSG
@@ -203,6 +208,7 @@ class PromptSampler:
                 inspirations=sorted_inspirations,
                 plan=plan,
                 cross_component=cross_component,
+                pitfalls_ledger_section=pitfalls_ledger_section,
             )
             return {"system": sys_out, "user": user_out, "patch_type": final_type}
 
@@ -359,6 +365,7 @@ class PromptSampler:
         inspirations: List[Program],
         plan: BudgetPlan,
         cross_component: str,
+        pitfalls_ledger_section: Optional[str] = None,
     ) -> Tuple[str, str, str]:
         """Deterministically build (system, user, final_patch_type) for ``plan``.
 
@@ -393,13 +400,27 @@ class PromptSampler:
                 eval_history_msg = construct_eval_history_msg(
                     shown,
                     language=self.language,
-                    include_text_feedback=self.use_text_feedback,
+                    # When evaluator_diagnosis_enabled is on, omit verbose per-instance
+                    # feedback from prior history programs so the ~150-token diagnostics
+                    # on the current program + never-trimmed pitfalls ledger fit cleanly.
+                    include_text_feedback=(
+                        self.use_text_feedback and not self.evaluator_diagnosis_enabled
+                    ),
                 )
         else:
             eval_history_msg = ""
 
         text_feedback_section = ""
-        if self.use_text_feedback and plan.include_last_error:
+        if self.evaluator_diagnosis_enabled:
+            from shinka.core.evaluator_diagnostics import format_compact_diagnostics
+
+            # Never-trimmed compact diagnostics (~150 tokens) + pitfalls ledger (top ~5 failures)
+            diag_block = format_compact_diagnostics(
+                parent.text_feedback, max_chars=self.evaluator_diagnosis_max_chars
+            )
+            ledger_block = pitfalls_ledger_section or ""
+            text_feedback_section = diag_block + ledger_block
+        elif self.use_text_feedback and plan.include_last_error:
             text_feedback_section = "\n" + format_text_feedback_section(
                 parent.text_feedback
             )

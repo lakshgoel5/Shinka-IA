@@ -39,6 +39,38 @@ def score_points(points):
     return smallest / tri_area(*data.VERTICES) / data.BENCHMARK
 
 
+def _diagnose_points(points):
+    points = np.asarray(points, dtype=float)
+    big_area = tri_area(*data.VERTICES)
+    triples = []
+    for i, j, k in itertools.combinations(range(len(points)), 3):
+        a = tri_area(points[i], points[j], points[k])
+        triples.append((a, i, j, k))
+    triples.sort(key=lambda t: t[0])
+    if triples[0][0] <= 0:
+        return "all/some points collinear or identical (min_area=0); spread 11 points across triangle"
+    top3_bottleneck = [
+        f"({i},{j},{k}):norm={a / big_area / data.BENCHMARK:.4f}"
+        for a, i, j, k in triples[:3]
+    ]
+    # Closest pair of points
+    min_dist = float("inf")
+    closest_pair = (0, 1)
+    for i in range(len(points)):
+        for j in range(i + 1, len(points)):
+            d = float(np.hypot(*(points[i] - points[j])))
+            if d < min_dist:
+                min_dist = d
+                closest_pair = (i, j)
+    _, b_i, b_j, b_k = triples[0]
+    b_coords = [f"p{idx}=({points[idx,0]:.3f},{points[idx,1]:.3f})" for idx in (b_i, b_j, b_k)]
+    return (
+        f"min_tri=({b_i},{b_j},{b_k}) [{', '.join(b_coords)}], "
+        f"3_smallest_tris=[{', '.join(top3_bottleneck)}], "
+        f"closest_pair=p{closest_pair[0]}-p{closest_pair[1]} (dist={min_dist:.4f})"
+    )
+
+
 def _one(program):
     import random
     random.seed(SEED)
@@ -47,7 +79,8 @@ def _one(program):
     t0 = time.perf_counter()
     pts = prog.heilbronn_triangle11()
     dt = time.perf_counter() - t0
-    return {"score": float(score_points(pts)), "program_time": dt}
+    sc = float(score_points(pts))
+    return {"score": sc, "program_time": dt, "diag": _diagnose_points(pts)}
 
 
 def evaluate(program_path, split="train"):

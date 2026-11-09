@@ -56,6 +56,13 @@ def parse_args() -> argparse.Namespace:
                    help="input-token budget for --prompt-budget (default 13384 = 16384 "
                         "context - 3000 for the reply). Lower it to test whether SHORTER "
                         "prompts raise the valid rate")
+    p.add_argument("--evaluator-diagnosis", action="store_true",
+                   help="experiment: ~150 tokens of evaluator diagnostics on the current program "
+                        "plus a never-trimmed pitfalls ledger of the top ~5 deduplicated failure reasons")
+    p.add_argument("--evaluator-diagnosis-max-chars", type=int, default=520,
+                   help="max characters (~150 tokens) for current-program evaluator diagnostics (default 520)")
+    p.add_argument("--pitfalls-ledger-top-k", type=int, default=5,
+                   help="number of top deduplicated failure reasons in the pitfalls ledger (default 5)")
     p.add_argument("--export-best-only", action="store_true",
                    help="only write best/ from an existing DB, do not run")
     return p.parse_args()
@@ -140,6 +147,14 @@ def main() -> None:
             evo_kwargs["prompt_budget_max_input_tokens"] = args.prompt_budget_input_tokens
         print("Prompt budget ON: input <= "
               f"{evo_kwargs.get('prompt_budget_max_input_tokens', 13384)} tokens")
+    if args.evaluator_diagnosis:
+        evo_kwargs["evaluator_diagnosis_enabled"] = True
+        evo_kwargs["evaluator_diagnosis_max_chars"] = args.evaluator_diagnosis_max_chars
+        evo_kwargs["pitfalls_ledger_top_k"] = args.pitfalls_ledger_top_k
+        print(
+            f"Evaluator diagnosis + pitfalls ledger ON: diag_max_chars={args.evaluator_diagnosis_max_chars}, "
+            f"pitfalls_top_k={args.pitfalls_ledger_top_k}"
+        )
     evo_config = EvolutionConfig(**evo_kwargs)
 
     db_kwargs = dict(cfg["db_config"])
