@@ -56,6 +56,14 @@ def parse_args() -> argparse.Namespace:
                    help="input-token budget for --prompt-budget (default 13384 = 16384 "
                         "context - 3000 for the reply). Lower it to test whether SHORTER "
                         "prompts raise the valid rate")
+    p.add_argument("--tie-aware", action="store_true",
+                   help="experiment: divide each program's parent selection weight by the "
+                        "number of programs with the same score (within ~1e-6 relative) and "
+                        "deduplicate by normalized code hash")
+    p.add_argument("--tie-aware-tol", type=float, default=1e-6,
+                   help="relative score tolerance for tie-aware parent sampling (default 1e-6)")
+    p.add_argument("--no-tie-dedupe-code", action="store_true",
+                   help="disable normalized code hash deduplication when --tie-aware is on")
     p.add_argument("--export-best-only", action="store_true",
                    help="only write best/ from an existing DB, do not run")
     return p.parse_args()
@@ -143,6 +151,14 @@ def main() -> None:
     evo_config = EvolutionConfig(**evo_kwargs)
 
     db_kwargs = dict(cfg["db_config"])
+    if args.tie_aware:
+        db_kwargs["tie_aware_sampling"] = True
+        db_kwargs["tie_aware_rel_tol"] = float(args.tie_aware_tol)
+        db_kwargs["tie_aware_dedupe_code"] = not bool(args.no_tie_dedupe_code)
+        print(
+            f"Tie-aware parent sampling ON: rel_tol={db_kwargs['tie_aware_rel_tol']}, "
+            f"dedupe_code={db_kwargs['tie_aware_dedupe_code']}"
+        )
     db_kwargs["db_path"] = str(results_dir / "programs.sqlite")  # Shinka uses this path anyway
     db_config = DatabaseConfig(**db_kwargs)
 

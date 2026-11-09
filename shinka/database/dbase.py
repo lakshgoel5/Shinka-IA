@@ -92,6 +92,11 @@ class DatabaseConfig:
     # Weighted tree parent selection parameters
     parent_selection_lambda: float = 10.0  # >0 sharpness of sigmoid
 
+    # Tie-aware parent sampling & normalized-code deduplication (shinka/database/tie_aware.py)
+    tie_aware_sampling: bool = False
+    tie_aware_rel_tol: float = 1e-6
+    tie_aware_dedupe_code: bool = True
+
     # Beam search parent selection parameters
     num_beams: int = 5
 
@@ -2340,6 +2345,28 @@ class ProgramDatabase:
             logger.debug(f"Program {program.id} not added to archive (not correct).")
             return
 
+        # When tie-aware code deduplication is enabled, do not insert an identical
+        # normalized-code clone into the same island's archive (except initial island copies).
+        if (
+            getattr(self.config, "tie_aware_sampling", False)
+            and getattr(self.config, "tie_aware_dedupe_code", True)
+            and not (program.metadata or {}).get("_is_island_copy")
+        ):
+            from .tie_aware import normalized_code_hash
+
+            new_hash = normalized_code_hash(program.code)
+            existing_archive = self._get_archive_programs()
+            for arch_p in existing_archive:
+                if (
+                    arch_p.island_idx == program.island_idx
+                    and normalized_code_hash(arch_p.code) == new_hash
+                ):
+                    logger.info(
+                        f"Skipping archive insertion for {program.id}: normalized code "
+                        f"matches archived program {arch_p.id} on island {program.island_idx}."
+                    )
+                    return
+
         self.cursor.execute("SELECT COUNT(*) FROM archive")
         count = (self.cursor.fetchone() or [0])[0]
 
@@ -2381,7 +2408,44 @@ class ProgramDatabase:
         # Find the worst program using ranked scoring
         criteria = getattr(self.config, "archive_criteria", {"combined_score": 1.0})
 
-        if len(criteria) > 1:
+        # Single criterion: find worst by pairwise comparison
+        # When tie_aware_sampling is enabled, prefer evicting a member of a duplicate
+        # score tie-cluster (multiplicity > 1) before evicting a unique-score program,
+        # unless the new program itself is tied with an existing archive score.
+        if getattr(self.config, "tie_aware_sampling", False):
+            from .tie_aware import count_score_ties, scores_are_tied
+
+            rel_tol = float(getattr(self.config, "tie_aware_rel_tol", 1e-6))
+            arch_scores = [p.combined_score or 0.0 for p in archive_programs]
+            new_score = program.combined_score or 0.0
+
+            # If the new program's score is already represented in the archive on this
+            # island by >= 2 programs, don't let another same-score copy evict a distinct
+            # lower-scoring lineage.
+            same_island_tied = [
+                p
+                for p in archive_programs
+                if p.island_idx == program.island_idx
+                and scores_are_tied(p.combined_score or 0.0, new_score, rel_tol=rel_tol)
+            ]
+            if len(same_island_tied) >= 2:
+                logger.debug(
+                    f"Skipping archive replacement for {program.id} (score={new_score:.4f}): "
+                    f"island {program.island_idx} already has {len(same_island_tied)} tied archive entries."
+                )
+                return
+
+            tied_members = [
+                p
+                for p in archive_programs
+                if count_score_ties(p.combined_score or 0.0, arch_scores, rel_tol=rel_tol) > 1
+            ]
+            pool = tied_members if tied_members else archive_programs
+            worst_in_archive = pool[0]
+            for p_archived in pool[1:]:
+                if self._is_better(worst_in_archive, p_archived):
+                    worst_in_archive = p_archived
+        elif len(criteria) > 1:
             # Multi-criteria: use ranked scoring to find worst
             scores = [
                 (p, self._compute_archive_score_ranked(p, archive_programs))
