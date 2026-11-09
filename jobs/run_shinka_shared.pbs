@@ -5,7 +5,7 @@
 #PBS -l select=1:ncpus=16
 #PBS -l walltime=10:00:00
 #PBS -j oe
-#PBS -o /home/cse/btech/cs1230848/Sem7/COL870/project/COL870_Research/jobs/logs/shinka/shared.out
+#PBS -o /home/cse/btech/cs1230848/Sem7/COL870/project/experiemnts/parameter_tuning/jobs/logs/shinka/shared.out
 #
 # ShinkaEvolve counterpart of run_evox_shared.pbs: CPU-only loop talking to the shared
 # vLLM server started by jobs/serve_shared_vllm.pbs.
@@ -21,12 +21,12 @@ set -euo pipefail
 : "${PROBLEM:?Pass -v PROBLEM=<task_name>, e.g. -v PROBLEM=cloudcast}"
 
 PROJ="/home/cse/btech/cs1230848/Sem7/COL870/project"
-ROOT="$PROJ/COL870_Research"
-PY="$ROOT/.venv/bin/python"
+ROOT="$PROJ/experiemnts/parameter_tuning"
+PY="/home/cse/btech/cs1230848/Sem7/COL870/project/COL870_Research/.venv/bin/python"
 SUFFIX="${EXP_SUFFIX:-parameter_tuning}"
 LOG_DIR="$ROOT/jobs/logs/shinka/${SUFFIX}"
 LOG_FILE="$LOG_DIR/${PROBLEM}.log"
-ENDPOINT_FILE="$PROJ/jobs/vllm_endpoint.txt"
+ENDPOINT_FILE="$ROOT/jobs/vllm_endpoint.txt"
 OUT="${OUTPUT:-$ROOT/outputs/shinka/${PROBLEM}_${SUFFIX}}"
 cd "$ROOT"
 mkdir -p "$LOG_DIR"
