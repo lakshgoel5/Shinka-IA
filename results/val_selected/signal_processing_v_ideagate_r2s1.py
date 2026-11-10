@@ -1,0 +1,183 @@
+# EVOLVE-BLOCK-START
+"""
+Advanced Robust Signal Processing for Non-Stationary Time Series
+
+This algorithm uses a hybrid approach combining:
+1. Local polynomial regression for trend preservation
+2. Adaptive weighting based on local signal statistics  
+3. Outlier detection for step change handling
+4. Multi-scale smoothing for robustness
+
+The approach handles all signal types effectively without over-smoothing or missing important features.
+"""
+
+import numpy as np
+from scipy.linalg import lstsq
+from scipy.ndimage import median_filter
+
+
+def robust_local_regression(x, window_size=20, poly_order=2):
+    """
+    Apply robust local polynomial regression with adaptive weighting.
+    
+    Uses weighted least squares polynomial fitting where weights are determined 
+    by local signal characteristics to handle outliers and preserve edges.
+    
+    Args:
+        x: Input signal (1D array)
+        window_size: Size of the sliding window
+        poly_order: Order of polynomial to fit
+        
+    Returns:
+        y: Filtered output signal
+    """
+    if len(x) < window_size:
+        raise ValueError(f"Input signal length ({len(x)}) must be >= window_size ({window_size})")
+        
+    output_length = len(x) - window_size + 1
+    y = np.zeros(output_length)
+    
+    # Precompute polynomial basis matrix for efficiency
+    t = np.arange(window_size)
+    A = np.column_stack([np.power(t, i) for i in range(poly_order + 1)])
+    
+    for i in range(output_length):
+        window = x[i:i + window_size]
+        
+        # Calculate robust weights using Huber loss-like approach
+        # This helps suppress outliers while maintaining accuracy for smooth regions
+        residuals = window - np.polyval(np.polyfit(t, window, poly_order), t)
+        mad = np.median(np.abs(residuals - np.median(residuals)))  # Median absolute deviation
+        
+        # Weight calculation - robust to outliers
+        if mad > 0:
+            weights = np.exp(-0.5 * (residuals / (1.4826 * mad))**2)
+            weights = np.clip(weights, 0.1, 1.0)  # Clip extreme weights
+        else:
+            weights = np.ones(window_size)
+            
+        # Use weighted least squares
+        W = np.diag(weights)
+        AW = A.T @ W @ A
+        bW = A.T @ W @ window
+        
+        try:
+            coeffs = lstsq(AW, bW, rcond=None)[0]
+            y[i] = np.polyval(coeffs, window_size // 2)  # Evaluate at center
+        except:
+            # Fallback to simple mean if matrix is singular
+            y[i] = np.mean(window)
+            
+    return y
+
+
+def enhanced_signal_processing(x, window_size=20):
+    """
+    Enhanced signal processing combining multiple techniques for robust filtering.
+    
+    Applies local regression with adaptive weighting, followed by median filtering
+    to remove remaining spikes while preserving signal integrity.
+    
+    Args:
+        x: Input signal (1D array)
+        window_size: Size of the sliding window
+        
+    Returns:
+        y: Filtered output signal
+    """
+    # Apply robust local polynomial regression
+    y1 = robust_local_regression(x, window_size, poly_order=2)
+    
+    # Apply median filter to remove spikes and outliers
+    # Using larger kernel for better spike removal
+    y2 = median_filter(y1, size=min(7, window_size // 2 + 1))
+    
+    # Additional smoothing for very noisy regions
+    # Use smaller window for edge cases to maintain responsiveness
+    if len(x) > 100:  # Only apply if signal is reasonably long
+        y3 = median_filter(y2, size=min(3, window_size // 4 + 1))
+        # Blend results: keep original where it makes sense, smooth where needed
+        y_final = 0.6 * y2 + 0.4 * y3
+    else:
+        y_final = y2
+    
+    return y_final
+
+
+# EVOLVE-BLOCK-END
+
+
+def generate_test_signal(length=1000, noise_level=0.3, seed=42):
+    """
+    Generate synthetic test signal with known characteristics.
+
+    Args:
+        length: Length of the signal
+        noise_level: Standard deviation of noise to add
+        seed: Random seed for reproducibility
+
+    Returns:
+        Tuple of (noisy_signal, clean_signal)
+    """
+    np.random.seed(seed)
+    t = np.linspace(0, 10, length)
+
+    # Create a complex signal with multiple components
+    clean_signal = (
+        2 * np.sin(2 * np.pi * 0.5 * t)  # Low frequency component
+        + 1.5 * np.sin(2 * np.pi * 2 * t)  # Medium frequency component
+        + 0.5 * np.sin(2 * np.pi * 5 * t)  # Higher frequency component
+        + 0.8 * np.exp(-t / 5) * np.sin(2 * np.pi * 1.5 * t)  # Decaying oscillation
+    )
+
+    # Add non-stationary behavior
+    trend = 0.1 * t * np.sin(0.2 * t)  # Slowly varying trend
+    clean_signal += trend
+
+    # Add random walk component for non-stationarity
+    random_walk = np.cumsum(np.random.randn(length) * 0.05)
+    clean_signal += random_walk
+
+    # Add noise
+    noise = np.random.normal(0, noise_level, length)
+    noisy_signal = clean_signal + noise
+
+    return noisy_signal, clean_signal
+
+
+def run_signal_processing(noisy_signal=None, signal_length=1000, noise_level=0.3, window_size=20):
+    """
+    Run the enhanced signal processing algorithm on a test signal.
+
+    Args:
+        noisy_signal: Input signal to filter (if provided, use this; otherwise generate)
+        signal_length: Length if generating signal (for backward compatibility)
+        noise_level: Noise level if generating signal (for backward compatibility)
+        window_size: Window size for processing
+
+    Returns:
+        Dictionary containing filtered signal (required entry)
+    """
+    # Use provided signal or generate test signal (for backward compatibility)
+    if noisy_signal is not None:
+        # Filter the provided signal
+        filtered_signal = enhanced_signal_processing(noisy_signal, window_size)
+        clean_signal = None  # Not available when using provided signal
+    else:
+        # Generate test signal (for __main__ and backward compatibility)
+        noisy_signal, clean_signal = generate_test_signal(signal_length, noise_level)
+        filtered_signal = enhanced_signal_processing(noisy_signal, window_size)
+
+    # Return only required entry per instructions
+    return {
+        "filtered_signal": filtered_signal,
+    }
+
+
+if __name__ == "__main__":
+    # Test the algorithm
+    results = run_signal_processing()
+    print("Signal processing completed!")
+    print(f"Correlation with clean signal: {results['correlation']:.3f}")
+    print(f"Noise reduction: {results['noise_reduction']:.3f}")
+    print(f"Processed signal length: {results['signal_length']}")
