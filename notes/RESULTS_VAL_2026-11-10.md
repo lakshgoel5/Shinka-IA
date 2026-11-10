@@ -1,8 +1,8 @@
 # Validation results of all finished runs (Pragya, vijay/ahd-flags)
 
-Generated 2026-11-10 from `outputs/*/val_selection.json`. Raw copies are in `results/val_selection/`.
+Generated 2026-11-10 (updated 22:20) from `outputs/*/val_selection.json`. Raw copies: `results/val_selection/`, chosen programs: `results/val_selected/`.
 `val` is the validation score of the program the selection step chose (top-k scored on val, so slightly optimistic).
-Runs killed by walltime stopped before 500 iterations (circle/heilbronn `v_idea*_r3s1`). The exploit audit (`audit_hacks.py`) was NOT run on these, so cloudcast gains are unverified.
+Runs killed by walltime stopped before 500 iterations (circle/heilbronn `v_idea*_r3s1`). The exploit audit (`audit_hacks.py`) was NOT run, so cloudcast gains are unverified.
 
 Seed (val): prism 21.188, cloudcast 0.00951, signal 0.5078, heilbronn 0, circle 0.
 EvoX baseline (val, from Laksh's runs): prism 21.82, cloudcast 0.0095, signal 0.660, heilbronn 0.605, circle 0.886.
@@ -75,6 +75,7 @@ EvoX baseline (val, from Laksh's runs): prism 21.82, cloudcast 0.0095, signal 0.
 | v_ideagate_r3s2 | 0.65129 | 0.64345 | 320 | 388 |
 | valid_r4s1 | 0.63365 | 0.63704 | 246 | 225 |
 | stock_s1 | 0.61697 | 0.61481 | 488 | 468 |
+| valid_r4s2 | 0.60950 | 0.60817 | 367 | 284 |
 | valid_pnc2 | 0.60184 | 0.60377 | 33 | 48 |
 | v_gate_pilot0 | 0.59940 | 0.60253 | 28 | 50 |
 | valid_pnc1 | 0.59940 | 0.60253 | 24 | 53 |
@@ -101,6 +102,8 @@ EvoX baseline (val, from Laksh's runs): prism 21.82, cloudcast 0.0095, signal 0.
 | valid_r3s1 | 0.88860 | 0.88860 | 434 | 467 |
 | valid_r3s2 | 0.86083 | 0.86083 | 192 | 319 |
 | stock_s0 | 0.83498 | 0.83498 | 334 | 406 |
+| valid_r4s1 | 0.81873 | 0.81873 | 493 | 486 |
+| valid_r4s2 | 0.80470 | 0.80470 | 31 | 443 |
 | v_ideagate_r3s1 | 0.76318 | 0.76318 | 349 | 390 |
 | valid_s1 | 0.70716 | 0.70716 | 481 | 497 |
 | valid_nometa_s0 | 0.69621 | 0.69621 | 480 | 493 |
@@ -124,5 +127,4 @@ EvoX baseline (val, from Laksh's runs): prism 21.82, cloudcast 0.0095, signal 0.
 | valid_s1 | 0.90191 | 0.90191 | 82 | 376 |
 
 ## Not covered
-- Still running at 18:27: heilbronn valid_r4s1, valid_r4s2; signal valid_r4s2.
 - Laksh's Shinka and parameter_tuning runs have no val scores (his home is unreadable; zips on that branch hold programs only).
