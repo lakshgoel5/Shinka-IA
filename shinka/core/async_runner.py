@@ -7,6 +7,7 @@ import json
 import asyncio
 import logging
 import shutil
+import sqlite3
 import time
 import uuid
 import os
