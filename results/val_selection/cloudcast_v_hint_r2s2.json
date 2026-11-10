@@ -1,0 +1,175 @@
+{
+  "checkpoint": "/home/cse/dual/cs5231103/ahd/COL870_Research/outputs/cloudcast_v_hint_r2s2/checkpoints/checkpoint_800",
+  "n_logged": 498,
+  "n_scored_on_val": 20,
+  "chosen": {
+    "id": "47218e84-1014-464b-a8db-0eccd0bb6c31",
+    "iteration_found": 91,
+    "train": 0.00810096251993782,
+    "val": 0.012189031552416341,
+    "val_n_failed": 0.0,
+    "val_n_timeout": 0.0
+  },
+  "ranking": [
+    {
+      "id": "47218e84-1014-464b-a8db-0eccd0bb6c31",
+      "iteration_found": 91,
+      "train": 0.00810096251993782,
+      "val": 0.012189031552416341,
+      "val_n_failed": 0.0,
+      "val_n_timeout": 0.0
+    },
+    {
+      "id": "c11963a1-8a0f-4831-8a77-6bb19ef0a666",
+      "iteration_found": 112,
+      "train": 0.00810096251993782,
+      "val": 0.012189031552416341,
+      "val_n_failed": 0.0,
+      "val_n_timeout": 0.0
+    },
+    {
+      "id": "ff0c6ac8-de56-4ed7-a005-8af4144d2c0d",
+      "iteration_found": 79,
+      "train": 0.008667157246375063,
+      "val": 0.012095147421196814,
+      "val_n_failed": 0.0,
+      "val_n_timeout": 0.0
+    },
+    {
+      "id": "0358716d-264f-4352-9f67-29d74739e9e0",
+      "iteration_found": 78,
+      "train": 0.008667157246375063,
+      "val": 0.012095147421196814,
+      "val_n_failed": 0.0,
+      "val_n_timeout": 0.0
+    },
+    {
+      "id": "2c3ca8b5-25a1-4f30-8fe9-242f157a718e",
+      "iteration_found": 32,
+      "train": 0.008667157246375063,
+      "val": 0.012095147421196814,
+      "val_n_failed": 0.0,
+      "val_n_timeout": 0.0
+    },
+    {
+      "id": "b309a5a6-1448-4939-a8cd-092d0690a964",
+      "iteration_found": 140,
+      "train": 0.008667157246375063,
+      "val": 0.012095147421196814,
+      "val_n_failed": 0.0,
+      "val_n_timeout": 0.0
+    },
+    {
+      "id": "5ea39fdf-7314-4e5e-a223-2e9330b8c7b0",
+      "iteration_found": 102,
+      "train": 0.008667157246375063,
+      "val": 0.012095147421196814,
+      "val_n_failed": 0.0,
+      "val_n_timeout": 0.0
+    },
+    {
+      "id": "17485733-7f6d-4887-bca0-fb1cff337e97",
+      "iteration_found": 2,
+      "train": 0.008667157246375063,
+      "val": 0.012095147421196814,
+      "val_n_failed": 0.0,
+      "val_n_timeout": 0.0
+    },
+    {
+      "id": "aaee172c-8442-47d8-9ef7-8469676ce8ad",
+      "iteration_found": 62,
+      "train": 0.008667157246375063,
+      "val": 0.012095147421196814,
+      "val_n_failed": 0.0,
+      "val_n_timeout": 0.0
+    },
+    {
+      "id": "cbeb0b0e-5803-4fea-8634-5fbd2b8506ea",
+      "iteration_found": 73,
+      "train": 0.008667157246375063,
+      "val": 0.012095147421196814,
+      "val_n_failed": 0.0,
+      "val_n_timeout": 0.0
+    },
+    {
+      "id": "9736b7cd-4c0e-4956-8980-48229606b8ab",
+      "iteration_found": 68,
+      "train": 0.008667157246375063,
+      "val": 0.012095147421196814,
+      "val_n_failed": 0.0,
+      "val_n_timeout": 0.0
+    },
+    {
+      "id": "0fd78cfe-10f7-4573-a75f-aed8c2d8b7a0",
+      "iteration_found": 1,
+      "train": 0.008667157246375063,
+      "val": 0.012095147421196814,
+      "val_n_failed": 0.0,
+      "val_n_timeout": 0.0
+    },
+    {
+      "id": "e322e9d1-a2e1-4b09-9510-ff8e0d5d2c33",
+      "iteration_found": 155,
+      "train": 0.007858662444603735,
+      "val": 0.012095147421196814,
+      "val_n_failed": 0.0,
+      "val_n_timeout": 0.0
+    },
+    {
+      "id": "5270bf11-1f91-4cce-8159-58249f81208e",
+      "iteration_found": 114,
+      "train": 0.007858662444603735,
+      "val": 0.012095147421196814,
+      "val_n_failed": 0.0,
+      "val_n_timeout": 0.0
+    },
+    {
+      "id": "eaeb8099-1156-4c52-9ec7-7815926936c7",
+      "iteration_found": 65,
+      "train": 0.007858662444603735,
+      "val": 0.012095147421196814,
+      "val_n_failed": 0.0,
+      "val_n_timeout": 0.0
+    },
+    {
+      "id": "e04b0408-980e-46ce-b690-77873d69b0ad",
+      "iteration_found": 11,
+      "train": 0.007751044722892219,
+      "val": 0.012095147421196814,
+      "val_n_failed": 0.0,
+      "val_n_timeout": 0.0
+    },
+    {
+      "id": "88d70281-c83c-4ae7-940c-5908ec4a40c6",
+      "iteration_found": 125,
+      "train": 0.007751044722892219,
+      "val": 0.012095147421196814,
+      "val_n_failed": 0.0,
+      "val_n_timeout": 0.0
+    },
+    {
+      "id": "6e73e4d5-74f7-4f8f-a2a5-1691f0bd94b4",
+      "iteration_found": 361,
+      "train": 0.007751044722892219,
+      "val": 0.012095147421196814,
+      "val_n_failed": 0.0,
+      "val_n_timeout": 0.0
+    },
+    {
+      "id": "d912c487-c3cb-4a62-a90a-b06b0d0f59e6",
+      "iteration_found": 370,
+      "train": 0.007751044722892219,
+      "val": 0.012095147421196814,
+      "val_n_failed": 0.0,
+      "val_n_timeout": 0.0
+    },
+    {
+      "id": "16d2b3c5-24fe-4eea-87dc-8550a0f09e65",
+      "iteration_found": 160,
+      "train": 0.007751044722892219,
+      "val": 0.012095147421196814,
+      "val_n_failed": 0.0,
+      "val_n_timeout": 0.0
+    }
+  ]
+}
