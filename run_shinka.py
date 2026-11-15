@@ -82,6 +82,15 @@ def parse_args() -> argparse.Namespace:
                    help="idea 5 (implies --tie-aware): duplicates are programs with the same "
                         "per-instance scores, and the tie penalty applies only when more than "
                         "half of the archive's top 10 have a duplicate")
+    p.add_argument("--instance-aware", action="store_true",
+                   help="THE method: evolve on per-instance score vectors -- behavioural "
+                        "ties for parent choice, complementary partner for crossover, "
+                        "crossover rate scaled by the portfolio gap -- plus the pre-flight "
+                        "gate and a context budget in real tokens. One config for all tasks. "
+                        "Settings go to <output>/instance_aware.json")
+    p.add_argument("--ablate", default="",
+                   help="with --instance-aware: comma list of parts to switch off "
+                        "(gate, partner, rate, ties) or 'all' for the base arm")
     p.add_argument("--export-best-only", action="store_true",
                    help="only write best/ from an existing DB, do not run")
     return p.parse_args()
@@ -113,6 +122,61 @@ def export_best(results_dir: Path) -> None:
          "n_programs": n_total, "n_correct": n_ok}, indent=2))
     print(f"Best score: {score}  (generation {gen}, {n_ok}/{n_total} programs correct)")
     print(f"Best program: {best / 'best_program.py'}")
+
+
+ABLATABLE = ("gate", "partner", "rate", "ties")
+
+
+def instance_aware_settings(ablate: str, problem_dir: Path):
+    """Settings of the instance-aware method and its ablation arms.
+
+    Shared by every arm (including ``--ablate all``, the base arm): the prompt
+    budget counted in REAL tokens -- 16384 context, 3.8 chars/token (vLLM's own
+    counts give 3.5-4.4 on these prompts), 7000 tokens kept for a diff reply (its
+    p99), and whole-program replies (full / cross / fix) reserving room for the
+    program instead, so a crossover partner is dropped only as a last resort.
+
+    The three uses of the per-instance score vector, each switchable:
+      ties     parent choice: duplicates = same per-instance scores (idea 5)
+      partner  crossover partner maximising mean_i max(A_i, B_i) (idea 3);
+               ablated = same rate decisions, usual archive partner
+      rate     crossover rate = max(base, 0.5 * gap / (gap + 0.01)) (idea 4, smooth,
+               no explore); ablated = fixed 0.25 whenever a partner exists
+    plus the pre-flight gate (idea 1) with diff-format repairs:
+      gate
+    """
+    off = {a.strip() for a in ablate.split(",") if a.strip()}
+    if "all" in off:
+        off = set(ABLATABLE)
+    bad = off - set(ABLATABLE)
+    if bad:
+        raise SystemExit(f"--ablate: unknown part(s) {sorted(bad)}; choose from {ABLATABLE} or all")
+    context, reply = 16384, 7000
+    evo = dict(
+        prompt_budget_enabled=True,
+        prompt_budget_chars_per_token=3.8,
+        prompt_budget_reply_tokens=reply,
+        prompt_budget_max_input_tokens=context - reply,
+        prompt_budget_rewrite_reserve=True,
+    )
+    if "gate" not in off:
+        evo.update(preflight_enabled=True, preflight_diff_repairs=True,
+                   preflight_evaluator_path=str(problem_dir / "evaluator.py"))
+    use_partner, use_rate = "partner" not in off, "rate" not in off
+    if use_partner or use_rate:
+        # the archive of per-instance vectors is needed by either part
+        evo.update(complementary_crossover_enabled=True,
+                   complementary_random_partner=not use_partner)
+    if use_rate:
+        evo.update(gap_guided_enabled=True, gap_rate_mode="smooth",
+                   gap_explore_enabled=False, gap_cross_max=0.5, gap_half=0.01)
+    db = {}
+    if "ties" not in off:
+        db = dict(tie_aware_sampling=True, tie_aware_behavioural=True,
+                  tie_aware_rel_tol=1e-6, tie_aware_dedupe_code=True)
+    arm = "full" if not off else ("base" if off == set(ABLATABLE) else
+                                  "no_" + "_".join(sorted(off)))
+    return {"arm": arm, "ablated": sorted(off)}, evo, db
 
 
 def install_top_p(top_p: float) -> None:
@@ -180,9 +244,16 @@ def main() -> None:
             evo_kwargs["preflight_max_repairs"] = args.preflight_repairs
         print(f"Pre-flight gate ON (repairs per patch: "
               f"{evo_kwargs.get('preflight_max_repairs', 2)})")
+    ia_arm = None
+    db_extra: dict = {}
+    if args.instance_aware:
+        ia_arm, ia_evo, db_extra = instance_aware_settings(args.ablate, problem_dir)
+        evo_kwargs.update(ia_evo)
+        print(f"Instance-aware method ON, arm={ia_arm['arm']}: {ia_arm}")
     evo_config = EvolutionConfig(**evo_kwargs)
 
     db_kwargs = dict(cfg["db_config"])
+    db_kwargs.update(db_extra)
     if args.behavioural_ties:
         args.tie_aware = True
         db_kwargs["tie_aware_behavioural"] = True
@@ -206,6 +277,11 @@ def main() -> None:
     )
 
     results_dir.mkdir(parents=True, exist_ok=True)
+    if ia_arm is not None:
+        (results_dir / "instance_aware.json").write_text(json.dumps(
+            {**ia_arm, "evo": {k: evo_kwargs[k] for k in sorted(evo_kwargs)
+                               if k.startswith(("prompt_budget", "preflight", "complementary", "gap_"))},
+             "db": db_extra}, indent=2, default=str))
     runner = ShinkaEvolveRunner(
         evo_config=evo_config,
         job_config=job_config,

@@ -28,7 +28,9 @@ level  action name             what is kept
 2      compact_history         keep ALL history, but each entry is a one-liner
 3      error_only              no history, last error only
 4      bare_minimum            no history, no error: instructions + program only
-5      emergency_truncation    additionally truncate the program itself
+                               (+ the crossover partner, for crossover)
+5      drop_crossover_partner  crossover only: drop the partner too (-> diff)
+6      emergency_truncation    additionally truncate the program itself
 
 A level that would render exactly the same prompt as the previous one (for
 example ``error_only`` when there is no error) is skipped, so the logged action
@@ -54,6 +56,7 @@ ACTION_PARTIAL_HISTORY = "partial_history"
 ACTION_COMPACT_HISTORY = "compact_history"
 ACTION_ERROR_ONLY = "error_only"
 ACTION_BARE_MINIMUM = "bare_minimum"
+ACTION_DROP_PARTNER = "drop_crossover_partner"
 ACTION_EMERGENCY_TRUNCATION = "emergency_truncation"
 
 LEVEL_ACTIONS = (
@@ -62,6 +65,7 @@ LEVEL_ACTIONS = (
     ACTION_COMPACT_HISTORY,
     ACTION_ERROR_ONLY,
     ACTION_BARE_MINIMUM,
+    ACTION_DROP_PARTNER,
     ACTION_EMERGENCY_TRUNCATION,
 )
 
@@ -100,6 +104,7 @@ class BudgetPlan:
     compact_history: bool = False
     include_last_error: bool = True
     program_char_limit: Optional[int] = None  # None = whole program
+    keep_cross_partner: bool = True  # crossover partner shown (crossover only)
 
 
 class TokenCounter:
@@ -172,6 +177,7 @@ class PromptBudgeter:
         program_chars: int,
         allow_compact: bool = True,
         allow_truncation: bool = True,
+        max_input_tokens: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Return ``{"prompt": {...}, "report": {...}}`` for the first level that fits.
 
@@ -182,7 +188,7 @@ class PromptBudgeter:
         the whole program, e.g. fix mode): the bare-minimum prompt is returned with
         ``fits=False`` instead of a truncated program.
         """
-        budget = self.max_input_tokens
+        budget = int(max_input_tokens) if max_input_tokens else self.max_input_tokens
         history = sorted(history, key=lambda e: e.sort_key)  # oldest first
 
         full_plan = BudgetPlan(history=list(history), include_last_error=True)
@@ -260,7 +266,13 @@ class PromptBudgeter:
         if out:
             return out
 
-        # Level 5: truncate the program itself.
+        # Level 5: crossover only -- drop the partner as well (renders identically,
+        # and is skipped, for every other operator).
+        out = consider(5, BudgetPlan(history=[], include_last_error=False, keep_cross_partner=False))
+        if out:
+            return out
+
+        # Level 6: truncate the program itself.
         if not allow_truncation:
             level, plan, p, tokens = best
             logger.warning(
@@ -270,15 +282,20 @@ class PromptBudgeter:
                 budget,
             )
             return {"prompt": p, "report": report(level, plan, p, tokens)}
-        overhead_plan = BudgetPlan(history=[], include_last_error=False, program_char_limit=0)
+        overhead_plan = BudgetPlan(
+            history=[], include_last_error=False, program_char_limit=0, keep_cross_partner=False
+        )
         overhead_tokens = self.prompt_tokens(render(overhead_plan))
         allowed = self.counter.chars_for(budget - overhead_tokens)
         limit = max(MIN_PROGRAM_CHARS, min(program_chars, allowed))
         for _ in range(8):
-            plan = BudgetPlan(history=[], include_last_error=False, program_char_limit=limit)
+            plan = BudgetPlan(
+                history=[], include_last_error=False, program_char_limit=limit,
+                keep_cross_partner=False,
+            )
             p = render(plan)
             tokens = self.prompt_tokens(p)
-            best = (5, plan, p, tokens)
+            best = (6, plan, p, tokens)
             if tokens <= budget or limit <= MIN_PROGRAM_CHARS:
                 break
             limit = max(MIN_PROGRAM_CHARS, int(limit * 0.9))
@@ -291,4 +308,4 @@ class PromptBudgeter:
                 tokens,
                 budget,
             )
-        return {"prompt": p, "report": report(5, plan, p, tokens)}
+        return {"prompt": p, "report": report(6, plan, p, tokens)}

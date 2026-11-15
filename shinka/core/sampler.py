@@ -49,6 +49,8 @@ class PromptSampler:
         prompt_budget_chars_per_token: float = 2.6,
         prompt_budget_min_history_keep: int = 1,
         prompt_budget_tokenizer: Optional[str] = None,
+        prompt_budget_rewrite_reserve: bool = False,
+        prompt_budget_reply_tokens: int = 3000,
     ):
         if patch_types is None:
             patch_types = default_patch_types()
@@ -78,7 +80,15 @@ class PromptSampler:
         # most recent call; callers must read it right after the (synchronous)
         # sample() call, before any ``await``.
         self.last_budget_report: Optional[Dict[str, Any]] = None
+        self.last_cross_info: Optional[Dict[str, Any]] = None
         self._budgeter: Optional[PromptBudgeter] = None
+        # Context = input budget + the reply room it was sized for. With
+        # ``prompt_budget_rewrite_reserve`` a full rewrite / crossover (whose reply is
+        # a whole program) reserves room for that program instead of the fixed
+        # ``prompt_budget_reply_tokens``; diffs keep the fixed reserve.
+        self._rewrite_reserve = bool(prompt_budget_rewrite_reserve)
+        self._reply_tokens = int(prompt_budget_reply_tokens)
+        self._context_tokens = int(prompt_budget_max_input_tokens) + self._reply_tokens
         if prompt_budget_enabled:
             self._budgeter = PromptBudgeter(
                 max_input_tokens=prompt_budget_max_input_tokens,
@@ -285,11 +295,18 @@ class PromptSampler:
     ) -> Dict[str, str]:
         """Render at full detail, or degrade until it fits the token budget."""
         self.last_budget_report = None
-        self.last_cross_info = None
         if self._budgeter is None:
             full = BudgetPlan(history=list(history), include_last_error=True)
             return render(full)
 
+        budget = None
+        if self._rewrite_reserve and initial_patch_type in ("full", "cross", "fix"):
+            # The reply is a whole program: reserve ~its size (+10% growth, + name
+            # and description) instead of the fixed diff reserve. Large programs
+            # get MORE reply room than a diff; small ones less, so their prompt
+            # can keep a crossover partner.
+            reply = int(1.1 * self._budgeter.counter.count(parent.code or "")) + 1000
+            budget = self._context_tokens - max(3000, reply)
         result = self._budgeter.fit(
             render,
             history,
@@ -297,6 +314,7 @@ class PromptSampler:
             program_chars=len(parent.code or ""),
             allow_compact=allow_compact,
             allow_truncation=allow_truncation,
+            max_input_tokens=budget,
         )
         report = result["report"]
         report["patch_type_initial"] = initial_patch_type
@@ -401,14 +419,15 @@ class PromptSampler:
         With a full plan this is exactly the original sample() output. Under budget
         pressure two patch-type downgrades keep the prompt coherent:
           * a truncated program cannot be rewritten (full/cross) -> diff
-          * crossover at the bare-minimum level (instructions + program only) -> diff
+          * crossover whose partner was dropped (last level before truncation) -> diff
         """
         final_type = patch_type
         if final_type in ("full", "cross") and plan.program_char_limit is not None:
             final_type = "diff"
-        if final_type == "cross" and not plan.include_last_error:
-            # Crossover keeps its (single) crossover inspiration until the bare-minimum
-            # level, i.e. it survives "drop all history"; there it falls back to a diff.
+        if final_type == "cross" and not plan.keep_cross_partner:
+            # Crossover keeps its (single) crossover partner through every level up
+            # to bare_minimum (no history, no feedback); only when even that does not
+            # fit is the partner dropped, and the operator falls back to a diff.
             final_type = "diff"
 
         kept = {id(e.payload) for e in plan.history}

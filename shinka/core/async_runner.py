@@ -56,6 +56,7 @@ from shinka.core.preflight import (
     PreflightGate,
     local_module_names,
     repair_prompt as preflight_repair_prompt,
+    repair_prompt_diff as preflight_repair_prompt_diff,
 )
 from shinka.edit.apply_diff import write_git_diff
 from shinka.core.pipeline_timing import (
@@ -467,6 +468,10 @@ class ShinkaEvolveRunner:
             prompt_budget_chars_per_token=evo_config.prompt_budget_chars_per_token,
             prompt_budget_min_history_keep=evo_config.prompt_budget_min_history_keep,
             prompt_budget_tokenizer=evo_config.prompt_budget_tokenizer,
+            prompt_budget_rewrite_reserve=getattr(
+                evo_config, "prompt_budget_rewrite_reserve", False
+            ),
+            prompt_budget_reply_tokens=getattr(evo_config, "prompt_budget_reply_tokens", 3000),
         )
 
         # Meta summarizer (create both sync and async versions)
@@ -1324,6 +1329,13 @@ class ShinkaEvolveRunner:
                 complement_cross_prob=self.evo_config.gap_complement_cross_prob,
                 explore_prob=self.evo_config.gap_explore_prob,
                 log_path=f"{self.results_dir}/operator_mode.jsonl",
+                rate=getattr(self.evo_config, "gap_rate_mode", "threshold"),
+                explore=getattr(self.evo_config, "gap_explore_enabled", True),
+                cross_max=getattr(self.evo_config, "gap_cross_max", 0.5),
+                gap_half=getattr(self.evo_config, "gap_half", 0.01),
+                base_cross_prob=dict(
+                    zip(self.evo_config.patch_types, self.evo_config.patch_type_probs)
+                ).get("cross", 0.0),
             )
             try:  # resume: rebuild best / last-record position in order
                 for prog in sorted(self.db.get_all_programs(), key=lambda p: p.generation):
@@ -1362,6 +1374,7 @@ class ShinkaEvolveRunner:
             ),
             check_duplicates=self.evo_config.preflight_check_duplicates,
             log_path=f"{self.results_dir}/preflight_log.jsonl",
+            allow_installed=getattr(self.evo_config, "preflight_allow_installed", True),
         )
         # Resume: every program already in the DB counts for the duplicate check.
         try:
@@ -1408,6 +1421,17 @@ class ShinkaEvolveRunner:
         res = None
         apply_note = ""
         repair_calls = 0
+        # Whole-program replies are repaired with small diffs in a fresh, short
+        # context (see preflight.repair_prompt_diff); diffs keep the conversation.
+        diff_repairs = bool(
+            getattr(self.evo_config, "preflight_diff_repairs", False)
+            and patch_type in ("full", "cross", "fix")
+        )
+        repair_type = "diff" if diff_repairs else patch_type
+        if diff_repairs:
+            from shinka.prompts import DIFF_SYS_FORMAT
+
+            repair_sys = (self.prompt_sampler.task_sys_msg or "") + DIFF_SYS_FORMAT
         for repair in range(max_repairs + 1):
             res = gate.check(
                 code,
@@ -1448,15 +1472,26 @@ class ShinkaEvolveRunner:
             if repair == max_repairs:
                 break
 
-            repair_msg = apply_note + preflight_repair_prompt(res, patch_type)
-            apply_note = ""
-            reply = await self.llm.query(
-                msg=repair_msg,
-                system_msg=patch_sys,
-                msg_history=history,
-                model_sample_probs=model_sample_probs,
-                model_posterior=model_posterior,
-            )
+            if diff_repairs:
+                repair_msg = apply_note + preflight_repair_prompt_diff(res, code, lang)
+                apply_note = ""
+                reply = await self.llm.query(
+                    msg=repair_msg,
+                    system_msg=repair_sys,
+                    msg_history=[],
+                    model_sample_probs=model_sample_probs,
+                    model_posterior=model_posterior,
+                )
+            else:
+                repair_msg = apply_note + preflight_repair_prompt(res, patch_type)
+                apply_note = ""
+                reply = await self.llm.query(
+                    msg=repair_msg,
+                    system_msg=patch_sys,
+                    msg_history=history,
+                    model_sample_probs=model_sample_probs,
+                    model_posterior=model_posterior,
+                )
             repair_calls += 1
             if not reply or not reply.content:
                 break
@@ -1474,7 +1509,7 @@ class ShinkaEvolveRunner:
                 patch_str=reply.content,
                 patch_dir=patch_dir,
                 language=lang,
-                patch_type=patch_type,
+                patch_type=repair_type,
                 verbose=False,
             )
             if apply_err is None and n_applied > 0 and new_code:
@@ -3965,10 +4000,20 @@ class ShinkaEvolveRunner:
                         if gap_decision is not None:
                             # with idea 4 the mode sets the rate (None = base rate)
                             cross_kwargs["cross_prob"] = gap_decision.get("cross_prob")
+                        if getattr(self.evo_config, "complementary_random_partner", False):
+                            # Ablation: same rate decision, but the sampler picks its
+                            # usual archive partner and no per-instance note is shown.
+                            rate = cross_kwargs.get("cross_prob")
+                            if rate is None:
+                                rate = self.evo_config.complementary_cross_prob
+                            cross_kwargs = {"operator_probs": {"cross": rate}}
                     else:
                         comp_choice = None
             if gap_decision is not None and gap_decision.get("operator_probs"):
-                cross_kwargs["operator_probs"] = gap_decision["operator_probs"]
+                cross_kwargs["operator_probs"] = {
+                    **cross_kwargs.get("operator_probs", {}),
+                    **gap_decision["operator_probs"],
+                }
 
             # Get system prompt (potentially evolved)
             current_sys_prompt, current_prompt_id = self._get_current_system_prompt()
@@ -4008,6 +4053,12 @@ class ShinkaEvolveRunner:
                     partner_id=comp_choice.partner_id,
                     rel_gain=comp_choice.gain,
                     patch_type=str(patch_type),
+                    cross_prob=cross_kwargs.get("cross_prob")
+                    or cross_kwargs.get("operator_probs", {}).get("cross"),
+                    used_partner_id=(cross_info or {}).get("partner_id"),
+                    random_partner=bool(
+                        getattr(self.evo_config, "complementary_random_partner", False)
+                    ),
                 )
 
             # Convert numpy string to regular Python string

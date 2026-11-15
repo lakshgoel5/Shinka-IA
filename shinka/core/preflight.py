@@ -540,6 +540,18 @@ def _evaluator_entry_calls(evaluator_code: str) -> List[Tuple[str, CallSite]]:
 
 
 class PreflightGate:
+    def _is_installed(self, mod: str) -> bool:
+        if not self.allow_installed or not mod:
+            return False
+        if mod not in self._installed:
+            import importlib.util
+
+            try:
+                self._installed[mod] = importlib.util.find_spec(mod) is not None
+            except (ImportError, ValueError):
+                self._installed[mod] = False
+        return self._installed[mod]
+
     def __init__(
         self,
         seed_code: str,
@@ -548,7 +560,13 @@ class PreflightGate:
         local_modules: Iterable[str] = (),
         check_duplicates: bool = True,
         log_path: Optional[str] = None,
+        allow_installed: bool = True,
     ):
+        # allow_installed: a module outside the list is still fine if it can be
+        # imported in THIS interpreter -- the evaluator runs in the same venv, so
+        # this is exactly what it would find (sklearn / matplotlib on the cluster).
+        self.allow_installed = allow_installed
+        self._installed: Dict[str, bool] = {}
         self.check_duplicates = check_duplicates
         self.log_path = Path(log_path) if log_path else None
         self.known_hashes: Set[str] = set()
@@ -767,7 +785,7 @@ class PreflightGate:
         # 4. imports
         bad = []
         for mod, line, guarded in self._imports(tree):
-            if not guarded and mod not in self.allowed_modules:
+            if not guarded and mod not in self.allowed_modules and not self._is_installed(mod):
                 bad.append((mod, line))
         if bad:
             res.ok = False
@@ -878,4 +896,20 @@ def repair_prompt(res: PreflightResult, patch_type: str) -> str:
         "would make it fail before scoring.\n\n"
         f"{res.feedback()}\n\n"
         "Fix exactly these problems and keep the rest of your idea unchanged. " + how
+    )
+
+
+def repair_prompt_diff(res: PreflightResult, code: str, language: str = "python") -> str:
+    """Repair request for a whole-program reply (full / cross / fix): instead of asking
+    for the complete program again inside a conversation that already holds one or
+    two programs (which no longer fits a 16k context for long programs), show only
+    the failing program and ask for SEARCH/REPLACE edits to it."""
+    return (
+        "The program below was NOT evaluated: a static pre-flight check found problems "
+        "that would make it fail before scoring.\n\n"
+        f"{res.feedback()}\n\n"
+        "Fix exactly these problems with SEARCH/REPLACE edits (format in the system "
+        "message) applied to THIS program, and keep everything else unchanged. If a "
+        "required function is missing, add it back with the same name and signature.\n\n"
+        f"```{language}\n{code}\n```"
     )

@@ -72,6 +72,11 @@ class EvolutionConfig:
     prompt_budget_chars_per_token: float = 2.6  # conservative for Qwen on code
     prompt_budget_min_history_keep: int = 1  # newest inspirations kept by level 1
     prompt_budget_tokenizer: Optional[str] = None  # HF tokenizer path for exact counts
+    # Full rewrites, crossovers and fixes reply with a whole program: reserve room
+    # for it (~1.1 x the parent's tokens + 800) instead of the fixed 3000 tokens.
+    prompt_budget_rewrite_reserve: bool = False
+    # Reply room the input budget was sized for (context = input budget + this).
+    prompt_budget_reply_tokens: int = 3000
     # Complementary crossover (shinka/core/complementary.py, next_ideas.md idea 3).
     # Off by default. Partner = program maximising mean_i max(A_i, B_i); without
     # such a partner (e.g. single-instance tasks) crossover runs as before.
@@ -86,6 +91,15 @@ class EvolutionConfig:
     gap_stall_window: int = 40  # evaluations without a record before "explore"
     gap_complement_cross_prob: float = 0.35
     gap_explore_prob: float = 0.5  # family_rewrite (or full) rate in "explore"
+    # "threshold" = idea 4 modes; "smooth" = cross_prob = max(base,
+    # gap_cross_max * gap / (gap + gap_half)) whenever a partner exists, no explore.
+    gap_rate_mode: str = "threshold"
+    gap_explore_enabled: bool = True
+    gap_cross_max: float = 0.5
+    gap_half: float = 0.01
+    # Ablation: keep every rate decision, but cross with a random archive program
+    # instead of the complementary partner (same draws, different partner).
+    complementary_random_partner: bool = False
     # Pre-flight gate (shinka/core/preflight.py, next_ideas.md idea 1). Off by default.
     # Static checks on each applied patch before it is evaluated; on failure the
     # model is shown the errors and asked to repair (extra LLM calls, no eval).
@@ -96,6 +110,12 @@ class EvolutionConfig:
         default_factory=lambda: ["numpy", "scipy", "pandas", "networkx"]
     )
     preflight_check_duplicates: bool = True
+    # Repair full / cross / fix replies with SEARCH/REPLACE edits in a short fresh
+    # context instead of asking for the whole program again in the long one.
+    preflight_diff_repairs: bool = False
+    # Accept imports that resolve in the runner's own interpreter (same venv as the
+    # evaluator), not only the listed modules.
+    preflight_allow_installed: bool = True
     enable_controlled_oversubscription: bool = False
     proposal_target_mode: str = "adaptive"
     proposal_target_min_samples: int = 5

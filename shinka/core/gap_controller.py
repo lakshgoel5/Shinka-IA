@@ -18,7 +18,16 @@ The signal is the portfolio gap over the stored programs::
   default     otherwise: the configured operator mix (idea 3 still applies its
               own partner rule inside crossover).
 
-Expected behaviour from the stored runs: signal and cloudcast spend most of the
+Smooth mode (``rate="smooth"``, used by the instance-aware method): no modes and
+no exploration. Whenever a complementary partner exists, crossover is drawn at::
+
+    cross_prob = max(base, cross_max * gap / (gap + gap_half))
+
+so the rate grows with how much the population's per-instance strengths exceed
+the best single program (``gap_half`` = gap at which half of ``cross_max`` is
+reached) and falls back to the configured rate when the gap closes.
+
+Expected behaviour from the stored runs (threshold mode): signal and cloudcast spend most of the
 run in ``complement``; prism, circle and heilbronn switch to ``explore`` once
 they stall. Decisions go to ``<results_dir>/operator_mode.jsonl``.
 """
@@ -41,6 +50,11 @@ class GapController:
         complement_cross_prob: float = 0.35,
         explore_prob: float = 0.5,
         log_path: Optional[str] = None,
+        rate: str = "threshold",  # "threshold" (idea 4) | "smooth"
+        explore: bool = True,
+        cross_max: float = 0.5,
+        gap_half: float = 0.01,
+        base_cross_prob: float = 0.0,
     ):
         self.archive = archive
         self.patch_types = list(patch_types)
@@ -52,6 +66,12 @@ class GapController:
             "family_rewrite" if "family_rewrite" in self.patch_types
             else ("full" if "full" in self.patch_types else None)
         )
+        if not explore:
+            self.explore_op = None
+        self.rate = rate
+        self.cross_max = float(cross_max)
+        self.gap_half = max(1e-9, float(gap_half))
+        self.base_cross_prob = float(base_cross_prob)
         self.log_path = Path(log_path) if log_path else None
         self.best: Optional[float] = None
         self.evaluated = 0
@@ -80,7 +100,13 @@ class GapController:
     def stalled(self) -> bool:
         return self.evaluated - self.last_record_at >= self.window
 
+    def smooth_cross_prob(self) -> float:
+        g = max(0.0, self.gap())
+        return max(self.base_cross_prob, self.cross_max * g / (g + self.gap_half))
+
     def mode(self) -> str:
+        if self.rate == "smooth":
+            return "complement" if self.gap() > 0 else "default"
         since = self.evaluated - self.last_record_at
         can_explore = self.explore_op is not None
         if self.gap() > self.gap_threshold:
@@ -99,14 +125,17 @@ class GapController:
         mode = self.mode()
         out: Dict[str, Any] = {"mode": mode, "gap": round(self.gap(), 6),
                                "since_record": self.evaluated - self.last_record_at}
-        if mode == "complement":
+        if self.rate == "smooth":
+            out["cross_prob"] = round(self.smooth_cross_prob(), 4)
+        elif mode == "complement":
             out["cross_prob"] = self.complement_cross_prob
         elif mode == "explore":
             out["operator_probs"] = {self.explore_op: self.explore_prob}
         self._mode_counts[mode] = self._mode_counts.get(mode, 0) + 1
-        if mode != self._last_mode:
+        key = (mode, out.get("cross_prob"))
+        if key != self._last_mode:
             self._log("mode", generation=generation, **out)
-            self._last_mode = mode
+            self._last_mode = key
         return out
 
     def summary(self) -> Dict[str, Any]:

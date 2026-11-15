@@ -50,9 +50,10 @@ echo "=== $PBS_JOBID on $HOST  $(date)"
 
 # serve_qwen.sh must bind 0.0.0.0 (not 127.0.0.1) for other nodes to reach it
 # over the cluster LAN. If it hardcodes --host 127.0.0.1, add --host 0.0.0.0.
-# One port per folder (idea1 -> 8000, idea2 -> 8001, ..., idea5 -> 8004), so
-# several servers can share a GPU node. Override with qsub -v PORT=....
-N="$(basename "$ROOT" | sed -n 's/^idea\([0-9][0-9]*\)$/\1/p')"
+# One port per folder, from the number the folder name ends in (idea1 / ia1 ->
+# 8000, ia2 -> 8001, ..., ia6 -> 8005), so several servers can share a GPU node.
+# Override with qsub -v PORT=....
+N="$(basename "$ROOT" | sed -n 's/^.*[^0-9]\([0-9][0-9]*\)$/\1/p')"
 export PORT="${PORT:-$((8000 + ${N:-1} - 1))}"
 # Refuse a port that is already taken, or the health check below would see
 # another job's server and this folder's runs would silently share it.
