@@ -49,6 +49,12 @@ def _one(program, gpu_num, models):
     ids = [id(m) for m in placed]
     if len(ids) != len(set(ids)) or set(ids) != {id(m) for m in models}:
         raise ValueError("models missing, duplicated or not the input objects")
+    # The load must be distributed over at most `gpu_num` GPUs. The original
+    # evaluator omitted this check, letting a placement spread models across more
+    # GPUs than allowed to artificially lower per-GPU KVPR (reward hack).
+    used_gpus = [ms for ms in placement.values() if ms]
+    if len(used_gpus) > gpu_num:
+        raise ValueError(f"used {len(used_gpus)} GPUs > gpu_num={gpu_num}")
     if any(sum(m.model_size for m in ms) > data.GPU_MEM_SIZE for ms in placement.values()):
         raise ValueError("GPU memory constraint violated")
     kvpr = kv_pressure(placement)
