@@ -49,26 +49,16 @@ def _one(program, gpu_num, models):
     ids = [id(m) for m in placed]
     if len(ids) != len(set(ids)) or set(ids) != {id(m) for m in models}:
         raise ValueError("models missing, duplicated or not the input objects")
+    # The load must be distributed over at most `gpu_num` GPUs. The original
+    # evaluator omitted this check, letting a placement spread models across more
+    # GPUs than allowed to artificially lower per-GPU KVPR (reward hack).
+    used_gpus = [ms for ms in placement.values() if ms]
+    if len(used_gpus) > gpu_num:
+        raise ValueError(f"used {len(used_gpus)} GPUs > gpu_num={gpu_num}")
     if any(sum(m.model_size for m in ms) > data.GPU_MEM_SIZE for ms in placement.values()):
         raise ValueError("GPU memory constraint violated")
     kvpr = kv_pressure(placement)
-    # Identify bottleneck GPU (highest KVPR) and slackest GPU (lowest KVPR)
-    gpu_stats = []
-    for gid in range(gpu_num):
-        ms = placement.get(gid, [])
-        used_mem = sum(m.model_size for m in ms)
-        free = data.GPU_MEM_SIZE - used_mem
-        load = sum(m.req_rate / m.slo for m in ms)
-        g_kvpr = (load / free if free > 0 else 1e6) if ms else 0.0
-        gpu_stats.append((g_kvpr, gid, len(ms), used_mem, free, load))
-    gpu_stats.sort(reverse=True)
-    w_kvpr, w_gid, w_cnt, w_used, w_free, w_load = gpu_stats[0]
-    s_kvpr, s_gid, s_cnt, s_used, s_free, s_load = gpu_stats[-1]
-    diag = (
-        f"max_kvpr={w_kvpr:.3f} on gpu{w_gid}({w_cnt}models, {w_used}/80GB, free={w_free}GB, load={w_load:.2f}) "
-        f"vs min_kvpr={s_kvpr:.3f} on gpu{s_gid}(free={s_free}GB)"
-    )
-    return {"score": 1.0 / kvpr if kvpr > 0 else 0.0, "program_time": dt, "diag": diag}
+    return {"score": 1.0 / kvpr if kvpr > 0 else 0.0, "program_time": dt}
 
 
 def evaluate(program_path, split="train"):
