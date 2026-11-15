@@ -72,6 +72,13 @@ class EvolutionConfig:
     prompt_budget_chars_per_token: float = 2.6  # conservative for Qwen on code
     prompt_budget_min_history_keep: int = 1  # newest inspirations kept by level 1
     prompt_budget_tokenizer: Optional[str] = None  # HF tokenizer path for exact counts
+    # Complementary crossover (shinka/core/complementary.py, next_ideas.md idea 3).
+    # Off by default. Partner = program maximising mean_i max(A_i, B_i); without
+    # such a partner (e.g. single-instance tasks) crossover runs as before.
+    complementary_crossover_enabled: bool = False
+    complementary_cross_prob: float = 0.25  # crossover rate when a partner exists
+    complementary_min_rel_gain: float = 0.005  # portfolio gain needed for a partner
+    complementary_max_specialists: int = 10
     enable_controlled_oversubscription: bool = False
     proposal_target_mode: str = "adaptive"
     proposal_target_min_samples: int = 5

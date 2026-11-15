@@ -117,7 +117,15 @@ class PromptSampler:
         archive_inspirations: List[Program],
         top_k_inspirations: List[Program],
         meta_recommendations: Optional[str] = None,
+        cross_partner: Optional[Program] = None,
+        cross_note: Optional[str] = None,
+        cross_prob: Optional[float] = None,
     ) -> Tuple[str, str, str]:
+        """``cross_partner``/``cross_note``/``cross_prob``: complementary
+        crossover (idea 3). When given, crossover is drawn with probability
+        ``cross_prob`` (other operators keep their relative weights) and uses
+        ``cross_partner`` with ``cross_note`` explaining what each program wins."""
+        self.last_cross_info = None
         if self.task_sys_msg is None:
             sys_msg = BASE_SYSTEM_MSG
         else:
@@ -150,6 +158,9 @@ class PromptSampler:
                 self.patch_types,
                 p=self.patch_type_probs,
             )
+        if cross_partner is not None and "cross" in self.patch_types:
+            probs = _with_cross_prob(self.patch_types, self.patch_type_probs, cross_prob)
+            patch_type = np.random.choice(self.patch_types, p=probs)
 
         # Add meta-recommendations BEFORE format instructions (if provided)
         if meta_recommendations not in [None, "none"] and patch_type != "cross":
@@ -190,9 +201,17 @@ class PromptSampler:
         cross_component = ""
         partner_id = None
         if patch_type == "cross":
-            partner = choose_cross_partner(archive_inspirations, top_k_inspirations)
+            if cross_partner is not None:
+                partner = cross_partner
+                cross_component = format_cross_component(partner, language=self.language)
+                if cross_note:
+                    cross_component += cross_note + "\n"
+                self.last_cross_info = {"partner_id": partner.id, "complementary": True}
+            else:
+                partner = choose_cross_partner(archive_inspirations, top_k_inspirations)
+                cross_component = format_cross_component(partner, language=self.language)
+                self.last_cross_info = {"partner_id": partner.id, "complementary": False}
             partner_id = partner.id
-            cross_component = format_cross_component(partner, language=self.language)
 
         def render(plan: BudgetPlan) -> Dict[str, str]:
             sys_out, user_out, final_type = self._assemble(
@@ -250,6 +269,7 @@ class PromptSampler:
     ) -> Dict[str, str]:
         """Render at full detail, or degrade until it fits the token budget."""
         self.last_budget_report = None
+        self.last_cross_info = None
         if self._budgeter is None:
             full = BudgetPlan(history=list(history), include_last_error=True)
             return render(full)
@@ -530,3 +550,21 @@ class PromptSampler:
             prompt["user"],
             patch_type,
         )
+
+
+def _with_cross_prob(patch_types, probs, cross_prob):
+    """Set the crossover probability to ``cross_prob`` and rescale the others."""
+    probs = [float(p) for p in probs]
+    if cross_prob is None:
+        total = sum(probs)
+        return [p / total for p in probs]
+    i = list(patch_types).index("cross")
+    rest = sum(p for j, p in enumerate(probs) if j != i)
+    out = []
+    for j, p in enumerate(probs):
+        if j == i:
+            out.append(cross_prob)
+        else:
+            out.append((1.0 - cross_prob) * (p / rest) if rest > 0 else 0.0)
+    total = sum(out)
+    return [p / total for p in out]

@@ -422,6 +422,7 @@ class ShinkaEvolveRunner:
         # Database will be initialized in _setup_async()
         self.db = None
         self.async_db = None
+        self.comp_archive = None
 
         # LLM clients
         self.llm = AsyncLLMClient(
@@ -1215,6 +1216,8 @@ class ShinkaEvolveRunner:
         if self.evo_config.evolve_prompts:
             await self._setup_prompt_evolution()
 
+        self._setup_complementary_archive()
+
         if self.wandb_logger.enabled:
             await self._run_wandb_operation(
                 self.wandb_logger.start,
@@ -1272,6 +1275,30 @@ class ShinkaEvolveRunner:
                 await self._generate_initial_program()
 
         self._log_wandb_population_progress()
+
+    def _setup_complementary_archive(self) -> None:
+        """Per-instance score archive for complementary crossover (idea 3)."""
+        self.comp_archive = None
+        if not getattr(self.evo_config, "complementary_crossover_enabled", False):
+            return
+        from shinka.core.complementary import ComplementaryArchive
+
+        self.comp_archive = ComplementaryArchive(
+            max_specialists=self.evo_config.complementary_max_specialists,
+            min_rel_gain=self.evo_config.complementary_min_rel_gain,
+            log_path=f"{self.results_dir}/complementary.jsonl",
+        )
+        try:  # resume; a new run's seed is added when first used as a parent
+            for prog in self.db.get_all_programs():
+                self.comp_archive.add(prog)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"Complementary archive: could not load programs: {e}")
+        logger.info(
+            "Complementary crossover ON: cross_prob=%s min_gain=%s, %s vectors loaded",
+            self.evo_config.complementary_cross_prob,
+            self.evo_config.complementary_min_rel_gain,
+            len(self.comp_archive.entries),
+        )
 
     async def _setup_prompt_evolution(self):
         """Setup prompt evolution database and components."""
@@ -3684,6 +3711,23 @@ class ShinkaEvolveRunner:
         original_task_sys_msg = self.prompt_sampler.task_sys_msg
 
         try:
+            # Idea 3: complementary crossover partner (looked up before the sampler's
+            # shared state is touched, since this awaits).
+            cross_kwargs: Dict[str, Any] = {}
+            comp_choice = None
+            if self.comp_archive is not None:
+                comp_choice = self.comp_archive.choose_partner(parent_program)
+                if comp_choice is not None:
+                    partner = await self.async_db.get_async(comp_choice.partner_id)
+                    if partner is not None and partner.correct:
+                        cross_kwargs = {
+                            "cross_partner": partner,
+                            "cross_note": comp_choice.note,
+                            "cross_prob": self.evo_config.complementary_cross_prob,
+                        }
+                    else:
+                        comp_choice = None
+
             # Get system prompt (potentially evolved)
             current_sys_prompt, current_prompt_id = self._get_current_system_prompt()
 
@@ -3697,6 +3741,7 @@ class ShinkaEvolveRunner:
                 archive_inspirations=archive_programs,
                 top_k_inspirations=top_k_programs,
                 meta_recommendations=meta_recs,
+                **cross_kwargs,
             )
 
             # Restore original task_sys_msg
@@ -3705,6 +3750,23 @@ class ShinkaEvolveRunner:
             # Read the budget decision NOW: sample() is synchronous, but other
             # proposals share the sampler once we hit an ``await``.
             budget_report = self.prompt_sampler.last_budget_report
+            cross_info = getattr(self.prompt_sampler, "last_cross_info", None)
+            if cross_info and cross_info.get("complementary") and comp_choice:
+                cross_info = {
+                    **cross_info,
+                    "parent_mean": comp_choice.parent_mean,
+                    "portfolio": comp_choice.portfolio,
+                    "rel_gain": comp_choice.gain,
+                }
+            if comp_choice is not None and self.comp_archive is not None:
+                self.comp_archive.log(
+                    "partner",
+                    generation=generation,
+                    parent_id=parent_program.id,
+                    partner_id=comp_choice.partner_id,
+                    rel_gain=comp_choice.gain,
+                    patch_type=str(patch_type),
+                )
 
             # Convert numpy string to regular Python string
             patch_type = str(patch_type)
@@ -3845,6 +3907,7 @@ class ShinkaEvolveRunner:
                             "patch_type_initial", patch_type
                         ),
                         "system_prompt_id": current_prompt_id,  # Track evolved prompt
+                        "crossover": cross_info if patch_type == "cross" else None,
                         **llm_kwargs,
                         "llm_result": response.to_dict() if response else None,
                     }
@@ -4635,6 +4698,12 @@ class ShinkaEvolveRunner:
                     logger.warning(
                         f"Apply-stage metadata persistence error for {job.job_id}: {e}"
                     )
+
+        if self.comp_archive is not None:
+            try:
+                self.comp_archive.add(program)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"Complementary archive update error: {e}")
 
         self._log_program_to_wandb(program)
         logger.info(

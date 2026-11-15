@@ -56,6 +56,10 @@ def parse_args() -> argparse.Namespace:
                    help="input-token budget for --prompt-budget (default 13384 = 16384 "
                         "context - 3000 for the reply). Lower it to test whether SHORTER "
                         "prompts raise the valid rate")
+    p.add_argument("--complementary", action="store_true",
+                   help="idea 3: complementary crossover. Partner = program that adds most "
+                        "to mean_i max(A_i, B_i); crossover rate 25%% when one exists. "
+                        "Log: <output>/complementary.jsonl")
     p.add_argument("--export-best-only", action="store_true",
                    help="only write best/ from an existing DB, do not run")
     return p.parse_args()
@@ -140,6 +144,9 @@ def main() -> None:
             evo_kwargs["prompt_budget_max_input_tokens"] = args.prompt_budget_input_tokens
         print("Prompt budget ON: input <= "
               f"{evo_kwargs.get('prompt_budget_max_input_tokens', 13384)} tokens")
+    if args.complementary:
+        evo_kwargs["complementary_crossover_enabled"] = True
+        print("Complementary crossover ON")
     evo_config = EvolutionConfig(**evo_kwargs)
 
     db_kwargs = dict(cfg["db_config"])
