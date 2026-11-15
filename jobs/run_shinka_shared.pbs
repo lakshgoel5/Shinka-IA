@@ -10,7 +10,7 @@
 # vLLM server started by jobs/serve_shared_vllm.pbs.
 #
 # Usage:
-#   qsub -v PROBLEM=cloudcast -l walltime=06:00:00 jobs/run_shinka_shared.pbs
+#   qsub -v PROBLEM=cloudcast -l walltime=05:00:00 jobs/run_shinka_shared.pbs
 #   qsub -v PROBLEM=heilbronn_triangle jobs/run_shinka_shared.pbs
 # Resume a stopped/walltime-killed run: submit the SAME command again (Shinka resumes from
 # outputs/shinka/<task>_baseline/programs.sqlite; the budget is the total, 500).
@@ -18,9 +18,9 @@
 #   BEHAVIOURAL=1  idea 5 behavioural tie penalty (output suffix: behavioural_ties)
 #
 # Idea 5 (tie_aware + behavioural duplicates + activation rule). Output: outputs/shinka/<task>_behavioural_ties
-#   qsub -v PROBLEM=prism,BEHAVIOURAL=1 -l walltime=06:00:00 jobs/run_shinka_shared.pbs
-#   qsub -v PROBLEM=cloudcast,BEHAVIOURAL=1 -l walltime=06:00:00 jobs/run_shinka_shared.pbs
-#   qsub -v PROBLEM=signal_processing,BEHAVIOURAL=1 -l walltime=06:00:00 jobs/run_shinka_shared.pbs
+#   qsub -v PROBLEM=prism,BEHAVIOURAL=1 -l walltime=05:00:00 jobs/run_shinka_shared.pbs
+#   qsub -v PROBLEM=cloudcast,BEHAVIOURAL=1 -l walltime=05:00:00 jobs/run_shinka_shared.pbs
+#   qsub -v PROBLEM=signal_processing,BEHAVIOURAL=1 -l walltime=05:00:00 jobs/run_shinka_shared.pbs
 #   qsub -v PROBLEM=circle_packing_rect,BEHAVIOURAL=1 -l walltime=10:00:00 jobs/run_shinka_shared.pbs
 #   qsub -v PROBLEM=heilbronn_triangle,BEHAVIOURAL=1 -l walltime=10:00:00 jobs/run_shinka_shared.pbs
 set -euo pipefail
