@@ -4,8 +4,6 @@
 #PBS -q standard_ext
 #PBS -l select=1:ncpus=16:ngpus=1
 #PBS -l walltime=10:10:00
-#PBS -o /home/cse/btech/cs1230848/Sem7/COL870/project/jobs/logs/vllm_shared.out
-#PBS -e /home/cse/btech/cs1230848/Sem7/COL870/project/jobs/logs/vllm_shared.err
 #
 # One vLLM server for all five problem jobs, instead of each job loading its
 # own copy of the model on its own GPU. The five run_evox_*.pbs jobs no longer
@@ -35,9 +33,9 @@
 set -euo pipefail
 
 PROJ="/home/cse/btech/cs1230848/Sem7/COL870/project"
-ROOT="$PROJ/COL870_Research"
-LOG="$PROJ/jobs/logs"
-ENDPOINT_FILE="$PROJ/jobs/vllm_endpoint.txt"
+ROOT="${PBS_O_WORKDIR:?submit with qsub from inside the idea folder}"  # the folder you ran qsub from (idea1, idea2, ...)
+LOG="$ROOT/jobs/logs"
+ENDPOINT_FILE="$ROOT/jobs/vllm_endpoint.txt"  # one vLLM server per folder
 mkdir -p "$LOG"
 rm -f "$ENDPOINT_FILE"
 

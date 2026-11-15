@@ -5,7 +5,6 @@
 #PBS -l select=1:ncpus=16
 #PBS -l walltime=10:00:00
 #PBS -j oe
-#PBS -o /home/cse/btech/cs1230848/Sem7/COL870/project/COL870_Research/jobs/logs/shinka/shared.out
 #
 # ShinkaEvolve counterpart of run_evox_shared.pbs: CPU-only loop talking to the shared
 # vLLM server started by jobs/serve_shared_vllm.pbs.
@@ -30,10 +29,10 @@ set -euo pipefail
 : "${PROBLEM:?Pass -v PROBLEM=<task_name>, e.g. -v PROBLEM=cloudcast}"
 
 PROJ="/home/cse/btech/cs1230848/Sem7/COL870/project"
-ROOT="$PROJ/COL870_Research"
-PY="$ROOT/.venv/bin/python"
+ROOT="${PBS_O_WORKDIR:?submit with qsub from inside the idea folder}"  # the folder you ran qsub from (idea1, idea2, ...)
+PY="$PROJ/COL870_Research/.venv/bin/python"  # shared venv
 LOG="$ROOT/jobs/logs/shinka"
-ENDPOINT_FILE="$PROJ/jobs/vllm_endpoint.txt"
+ENDPOINT_FILE="$ROOT/jobs/vllm_endpoint.txt"  # one vLLM server per folder
 SUFFIX=baseline; [ -n "${PROMPT_BUDGET:-}" ] && SUFFIX=budget
 [ -n "${PREFLIGHT:-}" ] && SUFFIX="${SUFFIX}_gate"
 OUT="${OUTPUT:-$ROOT/outputs/shinka/${PROBLEM}_${SUFFIX}}"
