@@ -2,7 +2,7 @@ import json
 import logging
 import sqlite3
 from abc import ABC, abstractmethod
-from typing import Optional, Callable, Any, Tuple
+from typing import Optional, Callable, Any, List, Tuple
 import numpy as np  # type: ignore
 
 logger = logging.getLogger(__name__)
@@ -364,26 +364,99 @@ class WeightedSamplingStrategy(ParentSamplingStrategy):
 
             eligible_programs.append(SimpleProgram(p_dict))
 
+        tie_aware = bool(getattr(self.config, "tie_aware_sampling", False))
+        rel_tol = float(getattr(self.config, "tie_aware_rel_tol", 1e-6))
+        dedupe_code = bool(getattr(self.config, "tie_aware_dedupe_code", True))
+
+        raw_archive_count = len(eligible_programs)
+        all_archive_scores = [p.combined_score or 0.0 for p in eligible_programs]
+
+        if tie_aware and dedupe_code and len(eligible_programs) > 1:
+            from .tie_aware import deduplicate_programs_by_code
+
+            eligible_programs, _ = deduplicate_programs_by_code(eligible_programs)
+
+        # Also fetch all correct scores on this island (or globally) to count total
+        # population score ties within rel_tol (~1e-6)
+        pop_scores = all_archive_scores
+        if tie_aware:
+            if self.island_idx is not None:
+                self.cursor.execute(
+                    "SELECT combined_score FROM programs WHERE correct = 1 AND island_idx = ? AND combined_score IS NOT NULL",
+                    (self.island_idx,),
+                )
+            else:
+                self.cursor.execute(
+                    "SELECT combined_score FROM programs WHERE correct = 1 AND combined_score IS NOT NULL"
+                )
+            pop_rows = self.cursor.fetchall()
+            if pop_rows:
+                pop_scores = [float(r["combined_score"]) for r in pop_rows]
+
+        # Idea 5: behavioural duplicates (same per-instance scores), and the
+        # penalty only once duplicates crowd the top of the archive.
+        behavioural = tie_aware and bool(getattr(self.config, "tie_aware_behavioural", False))
+        beh_counts: List[int] = []
+        beh_active = True
+        dup_share = None
+        if behavioural:
+            from types import SimpleNamespace
+
+            from .tie_aware import behavioural_tie_counts, duplicate_share_of_top
+
+            if self.island_idx is not None:
+                self.cursor.execute(
+                    "SELECT id, combined_score, text_feedback, metadata FROM programs "
+                    "WHERE correct = 1 AND island_idx = ? AND combined_score IS NOT NULL",
+                    (self.island_idx,),
+                )
+            else:
+                self.cursor.execute(
+                    "SELECT id, combined_score, text_feedback, metadata FROM programs "
+                    "WHERE correct = 1 AND combined_score IS NOT NULL"
+                )
+            pop_progs = [SimpleNamespace(**dict(r)) for r in self.cursor.fetchall()]
+            pop_ids = {p.id for p in pop_progs}
+            pop_progs += [p for p in eligible_programs if p.id not in pop_ids]
+            beh_counts = behavioural_tie_counts(eligible_programs, pop_progs, rel_tol=rel_tol)
+            dup_share = duplicate_share_of_top(eligible_programs, beh_counts, top=10)
+            beh_active = dup_share > float(
+                getattr(self.config, "tie_aware_activation_share", 0.5)
+            )
+
         # Calculate baseline performance (alpha_0) as the median
         scores = [p.combined_score or 0.0 for p in eligible_programs]
-        alpha_0 = np.median(scores) if scores else 0.0
+        if tie_aware:
+            from .tie_aware import (
+                count_score_ties,
+                log_tie_aware_event,
+                scores_are_tied,
+                unique_cluster_scores,
+            )
 
-        # Calculate scale-robust normalization factor
-        # Use median absolute deviation (MAD) for robust scaling
-        score_deviations = [abs(score - alpha_0) for score in scores]
-        mad = np.median(score_deviations) if score_deviations else 1.0
+            cluster_scores = unique_cluster_scores(scores, rel_tol=rel_tol)
+            ref_for_scale = cluster_scores if len(cluster_scores) >= 2 else scores
+            alpha_0 = float(np.median(ref_for_scale)) if ref_for_scale else 0.0
+            score_deviations = [abs(score - alpha_0) for score in ref_for_scale]
+            mad = float(np.median(score_deviations)) if score_deviations else 1.0
+        else:
+            alpha_0 = np.median(scores) if scores else 0.0
+            score_deviations = [abs(score - alpha_0) for score in scores]
+            mad = np.median(score_deviations) if score_deviations else 1.0
+
         # Avoid division by zero - use a small epsilon if MAD is zero
         scale_factor = max(mad, 1e-6)
 
         # Calculate weights for each program
         weights = []
+        tie_counts = []
         lambda_ = self.config.parent_selection_lambda
 
         for i, p in enumerate(eligible_programs):
             # performance (alpha_i) from combined_score
             alpha_i = p.combined_score or 0.0
             # children count (n_i)
-            n_i = p.children_count
+            n_i = getattr(p, "_effective_children_count", p.children_count)
 
             # sigmoid-scaled performance (s_i) - scale-robust and numerically stable
             # Normalize the difference by the scale factor to make it robust to problem scale
@@ -395,10 +468,45 @@ class WeightedSamplingStrategy(ParentSamplingStrategy):
 
             # unnormalized weight (w_i)
             w_i = s_i * h_i
+
+            if tie_aware:
+                # Divide selection weight by the number of programs sharing the same
+                # score (within ~1e-6 relative). When a score is tied (t_count > 1),
+                # also sum children_count across all archive programs in that tie
+                # cluster so a newly added tie-clone does not get a fresh h_i = 1.0
+                # novelty bonus, and divide by t_count^2 so tied plateaus are
+                # strongly down-weighted (<5% draw share on tied-top clusters).
+                if behavioural:
+                    from .tie_aware import behaviours_tied
+
+                    t_count = beh_counts[i] if beh_active else 1
+                    same = lambda other_p: behaviours_tied(p, other_p, rel_tol=rel_tol)  # noqa: E731
+                else:
+                    t_arch = count_score_ties(alpha_i, all_archive_scores, rel_tol=rel_tol)
+                    t_pop = count_score_ties(alpha_i, pop_scores, rel_tol=rel_tol)
+                    t_count = max(t_arch, t_pop)
+                    same = lambda other_p: scores_are_tied(  # noqa: E731
+                        alpha_i, other_p.combined_score or 0.0, rel_tol=rel_tol
+                    )
+                tie_counts.append(t_count)
+                if t_count > 1:
+                    cluster_children = sum(
+                        getattr(other_p, "_effective_children_count", other_p.children_count)
+                        for other_p in eligible_programs
+                        if same(other_p)
+                    )
+                    h_i = 1.0 / (1.0 + max(n_i, cluster_children))
+                    w_i = (s_i * h_i) / float(t_count * t_count)
+                else:
+                    w_i = w_i / float(t_count)
+            else:
+                tie_counts.append(1)
+
             weights.append(w_i)
             logger.debug(
-                f"I-{self.island_idx} => P-{i}: w_i: {w_i:.2f}, s_i: {s_i:.2f}, h_i: {h_i:.2f}, alpha_i: {alpha_i:.2f}, alpha_0: {alpha_0:.2f}, "
-                f"normalized_diff: {normalized_diff:.2f}, scale_factor: {scale_factor:.2f}"
+                f"I-{self.island_idx} => P-{i}: w_i: {w_i:.4f}, s_i: {s_i:.2f}, h_i: {h_i:.2f}, "
+                f"tie_c: {tie_counts[-1]}, alpha_i: {alpha_i:.4f}, alpha_0: {alpha_0:.4f}, "
+                f"normalized_diff: {normalized_diff:.2f}, scale_factor: {scale_factor:.4f}"
             )
 
         # Normalize weights to get probabilities
@@ -420,7 +528,52 @@ class WeightedSamplingStrategy(ParentSamplingStrategy):
             f"Island {self.island_idx} => Scores: {[p.combined_score for p in eligible_programs]}"
         )
         # Sample one parent based on probabilities
-        selected_parent = np.random.choice(eligible_programs, p=probabilities)
+        selected_idx = int(np.random.choice(len(eligible_programs), p=probabilities))
+        selected_parent = eligible_programs[selected_idx]
+
+        if tie_aware and getattr(self.config, "db_path", None):
+            from pathlib import Path
+
+            top_score = max(all_archive_scores) if all_archive_scores else 0.0
+            top_tie_count_archive = count_score_ties(
+                top_score, all_archive_scores, rel_tol=rel_tol
+            )
+            top_tie_count_pop = count_score_ties(
+                top_score, pop_scores, rel_tol=rel_tol
+            )
+            sel_score = float(selected_parent.combined_score or 0.0)
+            is_top_score = scores_are_tied(sel_score, top_score, rel_tol=rel_tol)
+            is_tied_top = is_top_score and max(top_tie_count_archive, top_tie_count_pop) > 1
+            prob_mass_on_top = sum(
+                prob
+                for prog_item, prob in zip(eligible_programs, probabilities)
+                if scores_are_tied(
+                    prog_item.combined_score or 0.0, top_score, rel_tol=rel_tol
+                )
+            )
+            log_tie_aware_event(
+                Path(self.config.db_path).parent,
+                {
+                    "island_idx": self.island_idx,
+                    "raw_archive_count": raw_archive_count,
+                    "deduped_eligible_count": len(eligible_programs),
+                    "code_duplicates_removed": raw_archive_count - len(eligible_programs),
+                    "selected_parent_id": selected_parent.id,
+                    "selected_parent_gen": selected_parent.generation,
+                    "selected_parent_score": sel_score,
+                    "selected_parent_tie_count": tie_counts[selected_idx],
+                    "selected_parent_prob": round(float(probabilities[selected_idx]), 6),
+                    "island_top_score": top_score,
+                    "top_tie_count_archive": top_tie_count_archive,
+                    "top_tie_count_pop": top_tie_count_pop,
+                    "prob_mass_on_top_score": round(float(prob_mass_on_top), 6),
+                    "sampled_from_top_score": is_top_score,
+                    "sampled_from_tied_top": is_tied_top,
+                    "behavioural": behavioural,
+                    "behavioural_dup_share_top10": dup_share,
+                    "behavioural_penalty_active": beh_active if behavioural else None,
+                },
+            )
 
         logger.info(
             f"Sampled parent {selected_parent.id} "
