@@ -50,25 +50,36 @@ echo "=== $PBS_JOBID on $HOST  $(date)"
 
 # serve_qwen.sh must bind 0.0.0.0 (not 127.0.0.1) for other nodes to reach it
 # over the cluster LAN. If it hardcodes --host 127.0.0.1, add --host 0.0.0.0.
+# One port per folder (idea1 -> 8000, idea2 -> 8001, ..., idea5 -> 8004), so
+# several servers can share a GPU node. Override with qsub -v PORT=....
+N="$(basename "$ROOT" | sed -n 's/^idea\([0-9][0-9]*\)$/\1/p')"
+export PORT="${PORT:-$((8000 + ${N:-1} - 1))}"
+# Refuse a port that is already taken, or the health check below would see
+# another job's server and this folder's runs would silently share it.
+if curl -s -o /dev/null --max-time 3 "http://localhost:$PORT/v1/models"; then
+  echo "port $PORT on $HOST is already in use; resubmit with qsub -v PORT=<free port>"
+  exit 1
+fi
+echo "vLLM port: $PORT"
 bash "$PROJ/serve_qwen.sh" > "$LOG/vllm_shared.log" 2>&1 &
 VLLM_PID=$!
 trap 'kill "$VLLM_PID" 2>/dev/null || true; rm -f "$ENDPOINT_FILE"' EXIT
 
 for i in $(seq 1 180); do
-  curl -sf "http://localhost:8000/v1/models" >/dev/null && break
+  curl -sf "http://localhost:$PORT/v1/models" >/dev/null && break
   kill -0 "$VLLM_PID" 2>/dev/null || { tail -60 "$LOG/vllm_shared.log"; exit 1; }
   sleep 10
 done
-curl -sf "http://localhost:8000/v1/models" >/dev/null || { tail -60 "$LOG/vllm_shared.log"; exit 1; }
+curl -sf "http://localhost:$PORT/v1/models" >/dev/null || { tail -60 "$LOG/vllm_shared.log"; exit 1; }
 
 # Also confirm it is reachable by hostname, not just localhost, before telling
 # the other jobs to use it.
-curl -sf "http://$HOST:8000/v1/models" >/dev/null || {
-  echo "vLLM answers on localhost but not on $HOST:8000 -- check serve_qwen.sh's --host binding."
+curl -sf "http://$HOST:$PORT/v1/models" >/dev/null || {
+  echo "vLLM answers on localhost but not on $HOST:$PORT -- check serve_qwen.sh's --host binding."
   exit 1
 }
 
-echo "http://$HOST:8000/v1" > "$ENDPOINT_FILE"
+echo "http://$HOST:$PORT/v1" > "$ENDPOINT_FILE"
 echo "endpoint ready: $(cat "$ENDPOINT_FILE")"
 
 # Keep the server up for the other jobs; they each point --api-base here.

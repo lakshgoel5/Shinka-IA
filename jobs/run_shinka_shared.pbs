@@ -10,7 +10,7 @@
 # vLLM server started by jobs/serve_shared_vllm.pbs.
 #
 # Usage:
-#   qsub -v PROBLEM=cloudcast -l walltime=06:00:00 jobs/run_shinka_shared.pbs
+#   qsub -v PROBLEM=cloudcast -l walltime=05:00:00 jobs/run_shinka_shared.pbs
 #   qsub -v PROBLEM=heilbronn_triangle jobs/run_shinka_shared.pbs
 # Resume a stopped/walltime-killed run: submit the SAME command again (Shinka resumes from
 # outputs/shinka/<task>_baseline/programs.sqlite; the budget is the total, 500).
@@ -18,9 +18,9 @@
 #   INCUBATION=1 [,INCUBATION_MEMBERS=<m>]  idea 2 protected incubation (output suffix: incubation)
 #
 # Idea 2 (incubation = forcing_rewrite + protected incubation). Output: outputs/shinka/<task>_incubation
-#   qsub -v PROBLEM=prism,INCUBATION=1 -l walltime=06:00:00 jobs/run_shinka_shared.pbs
-#   qsub -v PROBLEM=cloudcast,INCUBATION=1 -l walltime=06:00:00 jobs/run_shinka_shared.pbs
-#   qsub -v PROBLEM=signal_processing,INCUBATION=1 -l walltime=06:00:00 jobs/run_shinka_shared.pbs
+#   qsub -v PROBLEM=prism,INCUBATION=1 -l walltime=05:00:00 jobs/run_shinka_shared.pbs
+#   qsub -v PROBLEM=cloudcast,INCUBATION=1 -l walltime=05:00:00 jobs/run_shinka_shared.pbs
+#   qsub -v PROBLEM=signal_processing,INCUBATION=1 -l walltime=05:00:00 jobs/run_shinka_shared.pbs
 #   qsub -v PROBLEM=circle_packing_rect,INCUBATION=1 -l walltime=10:00:00 jobs/run_shinka_shared.pbs
 #   qsub -v PROBLEM=heilbronn_triangle,INCUBATION=1 -l walltime=10:00:00 jobs/run_shinka_shared.pbs
 set -euo pipefail
