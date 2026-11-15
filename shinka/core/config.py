@@ -72,6 +72,16 @@ class EvolutionConfig:
     prompt_budget_chars_per_token: float = 2.6  # conservative for Qwen on code
     prompt_budget_min_history_keep: int = 1  # newest inspirations kept by level 1
     prompt_budget_tokenizer: Optional[str] = None  # HF tokenizer path for exact counts
+    # Pre-flight gate (shinka/core/preflight.py, next_ideas.md idea 1). Off by default.
+    # Static checks on each applied patch before it is evaluated; on failure the
+    # model is shown the errors and asked to repair (extra LLM calls, no eval).
+    preflight_enabled: bool = False
+    preflight_max_repairs: int = 2  # repair turns per patch before giving up on it
+    preflight_evaluator_path: Optional[str] = None  # derives the interface contract
+    preflight_allowed_modules: List[str] = field(
+        default_factory=lambda: ["numpy", "scipy", "pandas", "networkx"]
+    )
+    preflight_check_duplicates: bool = True
     enable_controlled_oversubscription: bool = False
     proposal_target_mode: str = "adaptive"
     proposal_target_min_samples: int = 5

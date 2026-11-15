@@ -56,6 +56,13 @@ def parse_args() -> argparse.Namespace:
                    help="input-token budget for --prompt-budget (default 13384 = 16384 "
                         "context - 3000 for the reply). Lower it to test whether SHORTER "
                         "prompts raise the valid rate")
+    p.add_argument("--preflight", action="store_true",
+                   help="idea 1: static pre-flight gate (syntax, interface contract, "
+                        "undefined names, imports, duplicates) before each evaluation; "
+                        "failures go back to the model for repair. Log: "
+                        "<output>/preflight_log.jsonl")
+    p.add_argument("--preflight-repairs", type=int, default=None,
+                   help="repair turns per patch for --preflight (default 2)")
     p.add_argument("--export-best-only", action="store_true",
                    help="only write best/ from an existing DB, do not run")
     return p.parse_args()
@@ -140,6 +147,13 @@ def main() -> None:
             evo_kwargs["prompt_budget_max_input_tokens"] = args.prompt_budget_input_tokens
         print("Prompt budget ON: input <= "
               f"{evo_kwargs.get('prompt_budget_max_input_tokens', 13384)} tokens")
+    if args.preflight:
+        evo_kwargs["preflight_enabled"] = True
+        evo_kwargs["preflight_evaluator_path"] = str(problem_dir / "evaluator.py")
+        if args.preflight_repairs is not None:
+            evo_kwargs["preflight_max_repairs"] = args.preflight_repairs
+        print(f"Pre-flight gate ON (repairs per patch: "
+              f"{evo_kwargs.get('preflight_max_repairs', 2)})")
     evo_config = EvolutionConfig(**evo_kwargs)
 
     db_kwargs = dict(cfg["db_config"])
