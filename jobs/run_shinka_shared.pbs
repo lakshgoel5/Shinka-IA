@@ -1,7 +1,7 @@
 #!/bin/bash
 #PBS -N shinka_shared
 #PBS -P col870.cs1230848.course
-#PBS -q standard
+#PBS -q high
 #PBS -l select=1:ncpus=16
 #PBS -l walltime=10:00:00
 #PBS -j oe

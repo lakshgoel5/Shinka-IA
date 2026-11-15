@@ -1,7 +1,7 @@
 #!/bin/bash
 #PBS -N vllm_shared
 #PBS -P col870.cs1230848.course
-#PBS -q standard
+#PBS -q standard_ext
 #PBS -l select=1:ncpus=16:ngpus=1
 #PBS -l walltime=10:10:00
 #
