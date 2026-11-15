@@ -78,6 +78,14 @@ class EvolutionConfig:
     # and adds `family_rewrite` (~15% probability) to force a different algorithmic family.
     forcing_rewrite_enabled: bool = False
     forcing_rewrite_prob: float = 0.15
+
+    # Protected incubation of new families (shinka/core/incubation.py, idea 2).
+    # Needs forcing_rewrite_enabled (family tags + family_rewrite births).
+    incubation_enabled: bool = False
+    incubation_members: int = 4  # m: evaluated members before graduation
+    incubation_max_active: int = 2  # families incubating at once
+    incubation_budget_frac: float = 0.3  # max share of evaluations spent incubating
+    incubation_canonicalize: bool = True  # one LLM call per unseen family name
     enable_controlled_oversubscription: bool = False
     proposal_target_mode: str = "adaptive"
     proposal_target_min_samples: int = 5

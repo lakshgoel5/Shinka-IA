@@ -16,6 +16,14 @@
 # Resume a stopped/walltime-killed run: submit the SAME command again (Shinka resumes from
 # outputs/shinka/<task>_baseline/programs.sqlite; the budget is the total, 500).
 # Optional -v vars: ITERS=<total n> OUTPUT=<dir>
+#   INCUBATION=1 [,INCUBATION_MEMBERS=<m>]  idea 2 protected incubation (output suffix: incubation)
+#
+# Idea 2 (incubation = forcing_rewrite + protected incubation). Output: outputs/shinka/<task>_incubation
+#   qsub -v PROBLEM=prism,INCUBATION=1 -l walltime=06:00:00 jobs/run_shinka_shared.pbs
+#   qsub -v PROBLEM=cloudcast,INCUBATION=1 -l walltime=06:00:00 jobs/run_shinka_shared.pbs
+#   qsub -v PROBLEM=signal_processing,INCUBATION=1 -l walltime=06:00:00 jobs/run_shinka_shared.pbs
+#   qsub -v PROBLEM=circle_packing_rect,INCUBATION=1 -l walltime=10:00:00 jobs/run_shinka_shared.pbs
+#   qsub -v PROBLEM=heilbronn_triangle,INCUBATION=1 -l walltime=10:00:00 jobs/run_shinka_shared.pbs
 set -euo pipefail
 
 : "${PROBLEM:?Pass -v PROBLEM=<task_name>, e.g. -v PROBLEM=cloudcast}"
@@ -23,7 +31,8 @@ set -euo pipefail
 PROJ="/home/cse/btech/cs1230848/Sem7/COL870/project"
 ROOT="$PROJ/experiemnts/forcing_rewrite"
 PY="/home/cse/btech/cs1230848/Sem7/COL870/project/COL870_Research/.venv/bin/python"
-SUFFIX="${EXP_SUFFIX:-forcing_rewrite}"
+DEFAULT_SUFFIX=forcing_rewrite; [ -n "${INCUBATION:-}" ] && DEFAULT_SUFFIX=incubation
+SUFFIX="${EXP_SUFFIX:-$DEFAULT_SUFFIX}"
 LOG_DIR="$ROOT/jobs/logs/shinka/${SUFFIX}"
 LOG_FILE="$LOG_DIR/${PROBLEM}.log"
 ENDPOINT_FILE="$ROOT/jobs/vllm_endpoint.txt"
@@ -62,6 +71,9 @@ ARGS=("$PROBLEM" --output "$OUT" --api-base "$API_BASE" --prompt-budget --forcin
 [ -n "${ITERS:-}" ] && ARGS+=(--iterations "$ITERS")
 [ -n "${BUDGET_TOKENS:-}" ] && ARGS+=(--prompt-budget-input-tokens "$BUDGET_TOKENS")
 [ -n "${FORCING_REWRITE_PROB:-}" ] && ARGS+=(--forcing-rewrite-prob "$FORCING_REWRITE_PROB")
+# Idea 2, protected incubation: -v INCUBATION=1 [,INCUBATION_MEMBERS=<m>]
+[ -n "${INCUBATION:-}" ] && ARGS+=(--incubation)
+[ -n "${INCUBATION_MEMBERS:-}" ] && ARGS+=(--incubation-members "$INCUBATION_MEMBERS")
 
 "$PY" run_shinka.py "${ARGS[@]}"
 

@@ -264,6 +264,11 @@ class Program:
         return cls(**filtered_data)
 
 
+def _is_archive_protected(program: Any) -> bool:
+    meta = getattr(program, "metadata", None) or {}
+    return bool(isinstance(meta, dict) and meta.get("archive_protected"))
+
+
 class ProgramDatabase:
     """
     SQLite-backed database for storing and managing programs during an
@@ -2378,6 +2383,13 @@ class ProgramDatabase:
             self.conn.commit()
             return
 
+        # Protected programs (incubation graduates, see shinka/core/incubation.py)
+        # are never evicted; they still count toward the archive size.
+        evictable = [p for p in archive_programs if not _is_archive_protected(p)]
+        if not evictable:
+            self.conn.commit()
+            return
+
         # Find the worst program using ranked scoring
         criteria = getattr(self.config, "archive_criteria", {"combined_score": 1.0})
 
@@ -2385,13 +2397,13 @@ class ProgramDatabase:
             # Multi-criteria: use ranked scoring to find worst
             scores = [
                 (p, self._compute_archive_score_ranked(p, archive_programs))
-                for p in archive_programs
+                for p in evictable
             ]
             worst_in_archive = min(scores, key=lambda x: x[1])[0]
         else:
             # Single criterion: find worst by pairwise comparison
-            worst_in_archive = archive_programs[0]
-            for p_archived in archive_programs[1:]:
+            worst_in_archive = evictable[0]
+            for p_archived in evictable[1:]:
                 if self._is_better(worst_in_archive, p_archived):
                     worst_in_archive = p_archived
 
@@ -2433,9 +2445,9 @@ class ProgramDatabase:
         # Find most similar program in archive
         most_similar = self._find_most_similar_in_archive(program.embedding)
 
-        if most_similar is None:
+        if most_similar is None or _is_archive_protected(most_similar):
             logger.debug(
-                "No similar programs found in archive, falling back to fitness-based."
+                "No evictable similar program in archive, falling back to fitness-based."
             )
             return self._update_archive_fitness(program)
 
@@ -2460,6 +2472,49 @@ class ProgramDatabase:
             )
 
         self.conn.commit()
+
+    def protect_archive_program(
+        self, program_id: str, max_protected: Optional[int] = None
+    ) -> Optional[str]:
+        """Put ``program_id`` in the archive with a protected slot.
+
+        At most ``max_protected`` (default archive_size // 4) programs are
+        protected; beyond that the lowest-scoring protected program loses its
+        protection (it stays in the archive until normally evicted). Returns the
+        id that lost protection, if any.
+        """
+        if not self.cursor or not self.conn:
+            return None
+        program = self.get(program_id)
+        if program is None or not program.correct:
+            return None
+        if max_protected is None:
+            max_protected = max(1, int(getattr(self.config, "archive_size", 40)) // 4)
+
+        def set_flag(p: Program, value: bool) -> None:
+            meta = dict(p.metadata or {})
+            if value:
+                meta["archive_protected"] = True
+            else:
+                meta.pop("archive_protected", None)
+            self.cursor.execute(
+                "UPDATE programs SET metadata = ? WHERE id = ?",
+                (json.dumps(meta), p.id),
+            )
+
+        dropped = None
+        protected = [p for p in self._get_archive_programs() if _is_archive_protected(p)]
+        protected = [p for p in protected if p.id != program_id]
+        if len(protected) >= max_protected:
+            weakest = min(protected, key=lambda p: p.combined_score or 0.0)
+            set_flag(weakest, False)
+            dropped = weakest.id
+        set_flag(program, True)
+        self.cursor.execute(
+            "INSERT OR IGNORE INTO archive (program_id) VALUES (?)", (program_id,)
+        )
+        self.conn.commit()
+        return dropped
 
     @db_retry()
     def _update_best_program(self, program: Program) -> None:

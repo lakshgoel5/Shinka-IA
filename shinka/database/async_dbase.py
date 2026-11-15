@@ -716,6 +716,24 @@ class AsyncProgramDatabase:
         loop = asyncio.get_event_loop()
         await loop.run_in_executor(self.write_executor, update_metadata_sync)
 
+    async def protect_archive_program_async(self, program_id: str) -> Optional[str]:
+        """Give ``program_id`` a protected archive slot (incubation graduates)."""
+
+        def protect_sync():
+            thread_db = None
+            try:
+                thread_db = ProgramDatabase(
+                    self.sync_db.config,
+                    embedding_model=self.sync_db.embedding_model,
+                )
+                return thread_db.protect_archive_program(program_id)
+            finally:
+                if thread_db is not None:
+                    thread_db.close()
+
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(self.write_executor, protect_sync)
+
     def _schedule_embedding_recomputation(self):
         """Schedule embedding recomputation as a background task."""
         # Cancel any existing recomputation task

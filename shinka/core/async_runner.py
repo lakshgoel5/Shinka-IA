@@ -422,6 +422,9 @@ class ShinkaEvolveRunner:
         # Database will be initialized in _setup_async()
         self.db = None
         self.async_db = None
+        self.incubation_manager = None
+        self.family_canonicalizer = None
+        self._incubation_seed_seen = False
 
         # LLM clients
         self.llm = AsyncLLMClient(
@@ -1218,6 +1221,8 @@ class ShinkaEvolveRunner:
         if self.evo_config.evolve_prompts:
             await self._setup_prompt_evolution()
 
+        self._setup_incubation()
+
         if self.wandb_logger.enabled:
             await self._run_wandb_operation(
                 self.wandb_logger.start,
@@ -1275,6 +1280,79 @@ class ShinkaEvolveRunner:
                 await self._generate_initial_program()
 
         self._log_wandb_population_progress()
+
+    def _setup_incubation(self) -> None:
+        """Protected incubation of new families (next_ideas.md idea 2)."""
+        self.incubation_manager = None
+        self.family_canonicalizer = None
+        if not getattr(self.evo_config, "incubation_enabled", False):
+            return
+        if not getattr(self.evo_config, "forcing_rewrite_enabled", False):
+            logger.warning("Incubation needs forcing_rewrite_enabled; disabled.")
+            return
+        from shinka.core.incubation import FamilyCanonicalizer, IncubationManager
+
+        async def ask(system: str, user: str) -> Optional[str]:
+            resp = await self.llm.query(msg=user, system_msg=system, msg_history=[])
+            if resp is not None and resp.cost:
+                self.total_api_cost += resp.cost
+            return resp.content if resp else None
+
+        if self.evo_config.incubation_canonicalize:
+            self.family_canonicalizer = FamilyCanonicalizer(query=ask)
+        self.incubation_manager = IncubationManager(
+            m=self.evo_config.incubation_members,
+            max_active=self.evo_config.incubation_max_active,
+            budget_frac=self.evo_config.incubation_budget_frac,
+            total_budget=int(self.evo_config.num_generations or 500),
+            log_path=f"{self.results_dir}/incubation.jsonl",
+        )
+        # Resume: replay stored programs in generation order.
+        try:
+            programs = sorted(self.db.get_all_programs(), key=lambda p: p.generation)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"Incubation: could not load stored programs: {e}")
+            programs = []
+        mgr = self.incubation_manager
+        mgr.replaying = True
+        for prog in programs:
+            meta = prog.metadata or {}
+            if self.family_canonicalizer is not None and meta.get("family"):
+                self.family_canonicalizer.register(
+                    meta.get("family_raw") or meta["family"],
+                    meta["family"],
+                    meta.get("patch_description") or meta.get("patch_name"),
+                )
+            if is_island_copy(prog):
+                continue
+            mgr.observe(prog)
+            self._incubation_seed_seen = True
+        mgr.replaying = False
+        logger.info(
+            "Incubation ON: m=%s, max_active=%s, budget_frac=%s; replayed %s programs %s",
+            mgr.m, mgr.max_active, mgr.budget_frac, len(programs), mgr.summary(),
+        )
+
+    async def _incubation_observe(self, program: Program) -> None:
+        mgr = self.incubation_manager
+        if not self._incubation_seed_seen:
+            # The seed is stored outside the job pipeline; count it first so the
+            # first births are compared against its score.
+            for seed in await self.async_db.get_programs_by_generation_async(0):
+                if seed.id != program.id and not is_island_copy(seed):
+                    mgr.observe(seed)
+            self._incubation_seed_seen = True
+        for kind, payload in mgr.observe(program):
+            if kind == "protect":
+                dropped = await self.async_db.protect_archive_program_async(
+                    payload["program_id"]
+                )
+                logger.info(
+                    "Incubation: family %s graduated, %s protected in archive%s",
+                    payload.get("family"),
+                    payload["program_id"],
+                    f" (unprotected {dropped})" if dropped else "",
+                )
 
     async def _setup_prompt_evolution(self):
         """Setup prompt evolution database and components."""
@@ -2783,6 +2861,24 @@ class ShinkaEvolveRunner:
                             parent_program.id
                         )
 
+                    # Idea 2: an incubating family takes this proposal's parent.
+                    incubation = None
+                    if self.incubation_manager is not None and not needs_fix:
+                        incubation = self.incubation_manager.next_assignment(generation)
+                        if incubation is not None:
+                            inc_parent = await self.async_db.get_async(
+                                incubation.parent_id
+                            )
+                            if inc_parent is None:
+                                self.incubation_manager.release(generation)
+                                incubation = None
+                            else:
+                                parent_program = inc_parent
+                                if incubation.mode == "fix":
+                                    needs_fix = True
+                                    archive_programs = []  # no ancestors needed
+                                    top_k_programs = []
+
                     # Choose between fix mode and normal patch mode
                     if needs_fix:
                         # FIX MODE: No correct programs exist, try to fix
@@ -2813,6 +2909,7 @@ class ShinkaEvolveRunner:
                             resample_attempt=resample + 1,
                             model_sample_probs=model_sample_probs,
                             model_posterior=model_posterior,
+                            force_patch_type="diff" if incubation else None,
                         )
 
                     if not patch_result:
@@ -2837,6 +2934,15 @@ class ShinkaEvolveRunner:
 
                     # We have a successful patch, break from resample loop
                     meta_patch_data["api_costs"] = api_costs
+                    if incubation is not None:
+                        meta_patch_data["incubation"] = {
+                            "family": incubation.family,
+                            "mode": incubation.mode,
+                            "parent_id": incubation.parent_id,
+                        }
+                        if meta_patch_data.get("family") != incubation.family:
+                            meta_patch_data["family_declared"] = meta_patch_data.get("family")
+                        meta_patch_data["family"] = incubation.family
                     break
                 except Exception as e:
                     logger.warning(
@@ -3026,6 +3132,8 @@ class ShinkaEvolveRunner:
 
             except Exception as e:
                 logger.error(f"Error submitting job: {e}")
+                if self.incubation_manager is not None:
+                    self.incubation_manager.release(generation)
                 await self._record_terminal_failed_proposal(
                     generation=generation,
                     exec_fname=exec_fname,
@@ -3049,6 +3157,8 @@ class ShinkaEvolveRunner:
         logger.warning(
             f"Failed to generate proposal for generation {generation} after all attempts"
         )
+        if self.incubation_manager is not None:
+            self.incubation_manager.release(generation)
         await self._record_terminal_failed_proposal(
             generation=generation,
             exec_fname=exec_fname,
@@ -3592,6 +3702,11 @@ class ShinkaEvolveRunner:
                         )
                         if output_path and tagged_code != modified_code:
                             await write_file_async(str(output_path), tagged_code)
+                        child_family_raw = child_family
+                        if self.family_canonicalizer is not None and child_family:
+                            child_family = await self.family_canonicalizer.canonicalize(
+                                child_family, patch_description or patch_name
+                            )
 
                     diff_summary = {}
                     if patch_path:
@@ -3634,6 +3749,8 @@ class ShinkaEvolveRunner:
                     }
                     if child_family:
                         meta_patch_data["family"] = child_family
+                        if child_family_raw and child_family_raw != child_family:
+                            meta_patch_data["family_raw"] = child_family_raw
 
                     if self.verbose:
                         logger.info(
@@ -3711,6 +3828,7 @@ class ShinkaEvolveRunner:
         resample_attempt: int = 1,
         model_sample_probs: Optional[List[float]] = None,
         model_posterior: Optional[List[float]] = None,
+        force_patch_type: Optional[str] = None,
     ) -> Optional[Tuple[Optional[str], Dict[str, Any], bool]]:
         """Run async patch generation."""
         # Initialize prompt-related variables outside try block for exception handling
@@ -3742,6 +3860,22 @@ class ShinkaEvolveRunner:
                         tried_families_table,
                         tried_families_inline,
                     ) = await self.async_db.get_tried_families_summary_async()
+                if self.incubation_manager is not None:
+                    tried_families_table = (
+                        self.incubation_manager.annotate_families_table(
+                            tried_families_table
+                        )
+                    )
+                    retired = sorted(
+                        f.name
+                        for f in self.incubation_manager.families.values()
+                        if f.status == "retired"
+                    )
+                    if retired and tried_families_inline:
+                        tried_families_inline += (
+                            "; retired after incubation (do not retry): "
+                            + ", ".join(retired)
+                        )
 
             # Get system prompt (potentially evolved)
             current_sys_prompt, current_prompt_id = self._get_current_system_prompt()
@@ -3759,6 +3893,7 @@ class ShinkaEvolveRunner:
                 tried_families_table=tried_families_table,
                 tried_families_inline=tried_families_inline,
                 incumbent_family=incumbent_family,
+                force_patch_type=force_patch_type,
             )
 
             # Restore original task_sys_msg
@@ -3877,6 +4012,11 @@ class ShinkaEvolveRunner:
                         )
                         if output_path and tagged_code != modified_code:
                             await write_file_async(str(output_path), tagged_code)
+                        child_family_raw = child_family
+                        if self.family_canonicalizer is not None and child_family:
+                            child_family = await self.family_canonicalizer.canonicalize(
+                                child_family, patch_description or patch_name
+                            )
 
                     # Success - generate diff summary
                     diff_summary = {}
@@ -3928,6 +4068,8 @@ class ShinkaEvolveRunner:
                     }
                     if child_family:
                         meta_patch_data["family"] = child_family
+                        if child_family_raw and child_family_raw != child_family:
+                            meta_patch_data["family_raw"] = child_family_raw
                     if incumbent_family:
                         meta_patch_data["parent_family"] = incumbent_family
                     if tried_families_inline and patch_type == "family_rewrite":
@@ -4748,6 +4890,12 @@ class ShinkaEvolveRunner:
                     ),
                 },
             )
+
+        if self.incubation_manager is not None:
+            try:
+                await self._incubation_observe(program)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"Incubation update error for {program.id}: {e}")
 
         self._log_program_to_wandb(program)
         logger.info(

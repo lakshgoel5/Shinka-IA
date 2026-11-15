@@ -63,6 +63,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--forcing-rewrite-prob", type=float, default=0.15,
                    help="probability of the family_rewrite operator when --forcing-rewrite "
                         "is enabled (default 0.15)")
+    p.add_argument("--incubation", action="store_true",
+                   help="idea 2: protected incubation of new algorithm families "
+                        "(implies --forcing-rewrite). Log: <output>/incubation.jsonl")
+    p.add_argument("--incubation-members", type=int, default=None,
+                   help="m: evaluated members per incubating family (default 4)")
     p.add_argument("--export-best-only", action="store_true",
                    help="only write best/ from an existing DB, do not run")
     return p.parse_args()
@@ -147,6 +152,12 @@ def main() -> None:
             evo_kwargs["prompt_budget_max_input_tokens"] = args.prompt_budget_input_tokens
         print("Prompt budget ON: input <= "
               f"{evo_kwargs.get('prompt_budget_max_input_tokens', 13384)} tokens")
+    if args.incubation:
+        args.forcing_rewrite = True
+        evo_kwargs["incubation_enabled"] = True
+        if args.incubation_members is not None:
+            evo_kwargs["incubation_members"] = args.incubation_members
+        print(f"Incubation ON (m={evo_kwargs.get('incubation_members', 4)})")
     if args.forcing_rewrite:
         fw_prob = float(args.forcing_rewrite_prob)
         base_types = list(evo_kwargs.get("patch_types", ["diff", "full", "cross"]))

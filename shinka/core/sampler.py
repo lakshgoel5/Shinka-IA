@@ -122,6 +122,7 @@ class PromptSampler:
         tried_families_table: Optional[str] = None,
         tried_families_inline: Optional[str] = None,
         incumbent_family: Optional[str] = None,
+        force_patch_type: Optional[str] = None,
     ) -> Tuple[str, str, str]:
         if self.task_sys_msg is None:
             sys_msg = BASE_SYSTEM_MSG
@@ -155,6 +156,9 @@ class PromptSampler:
                 self.patch_types,
                 p=self.patch_type_probs,
             )
+        if force_patch_type is not None:
+            # Incubation refines a family with diff edits only (idea 2).
+            patch_type = force_patch_type
 
         # Add meta-recommendations BEFORE format instructions (if provided)
         if meta_recommendations not in [None, "none"] and patch_type != "cross":
