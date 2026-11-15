@@ -120,11 +120,14 @@ class PromptSampler:
         cross_partner: Optional[Program] = None,
         cross_note: Optional[str] = None,
         cross_prob: Optional[float] = None,
+        operator_probs: Optional[Dict[str, float]] = None,
     ) -> Tuple[str, str, str]:
         """``cross_partner``/``cross_note``/``cross_prob``: complementary
         crossover (idea 3). When given, crossover is drawn with probability
         ``cross_prob`` (other operators keep their relative weights) and uses
-        ``cross_partner`` with ``cross_note`` explaining what each program wins."""
+        ``cross_partner`` with ``cross_note`` explaining what each program wins.
+        ``operator_probs``: fixed probabilities for some operators for this call
+        (idea 4); the rest keep their relative weights."""
         self.last_cross_info = None
         if self.task_sys_msg is None:
             sys_msg = BASE_SYSTEM_MSG
@@ -158,8 +161,21 @@ class PromptSampler:
                 self.patch_types,
                 p=self.patch_type_probs,
             )
-        if cross_partner is not None and "cross" in self.patch_types:
-            probs = _with_cross_prob(self.patch_types, self.patch_type_probs, cross_prob)
+        overrides: Dict[str, float] = {}
+        if cross_partner is not None and cross_prob is not None:
+            overrides["cross"] = cross_prob
+        for op, prob in (operator_probs or {}).items():
+            overrides[op] = prob
+        overrides = {k: v for k, v in overrides.items() if k in self.patch_types}
+        if overrides:
+            if (
+                "cross" in self.patch_types
+                and cross_partner is None
+                and len(archive_inspirations) == 0
+                and len(top_k_inspirations) == 0
+            ):
+                overrides["cross"] = 0.0  # nobody to cross with
+            probs = _override_probs(self.patch_types, self.patch_type_probs, overrides)
             patch_type = np.random.choice(self.patch_types, p=probs)
 
         # Add meta-recommendations BEFORE format instructions (if provided)
@@ -552,19 +568,20 @@ class PromptSampler:
         )
 
 
-def _with_cross_prob(patch_types, probs, cross_prob):
-    """Set the crossover probability to ``cross_prob`` and rescale the others."""
+def _override_probs(patch_types, probs, overrides):
+    """Fix the probabilities of the operators in ``overrides`` and rescale the
+    others to fill the remaining mass (keeping their relative weights)."""
     probs = [float(p) for p in probs]
-    if cross_prob is None:
-        total = sum(probs)
-        return [p / total for p in probs]
-    i = list(patch_types).index("cross")
-    rest = sum(p for j, p in enumerate(probs) if j != i)
+    fixed = {t: max(0.0, float(v)) for t, v in overrides.items() if t in patch_types}
+    fixed_mass = min(1.0, sum(fixed.values()))
+    rest = sum(p for t, p in zip(patch_types, probs) if t not in fixed)
     out = []
-    for j, p in enumerate(probs):
-        if j == i:
-            out.append(cross_prob)
+    for t, p in zip(patch_types, probs):
+        if t in fixed:
+            out.append(fixed[t])
         else:
-            out.append((1.0 - cross_prob) * (p / rest) if rest > 0 else 0.0)
+            out.append((1.0 - fixed_mass) * (p / rest) if rest > 0 else 0.0)
     total = sum(out)
+    if total <= 0:
+        return [1.0 / len(out)] * len(out)
     return [p / total for p in out]

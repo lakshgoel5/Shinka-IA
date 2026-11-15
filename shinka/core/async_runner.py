@@ -423,6 +423,7 @@ class ShinkaEvolveRunner:
         self.db = None
         self.async_db = None
         self.comp_archive = None
+        self.gap_controller = None
 
         # LLM clients
         self.llm = AsyncLLMClient(
@@ -1279,7 +1280,10 @@ class ShinkaEvolveRunner:
     def _setup_complementary_archive(self) -> None:
         """Per-instance score archive for complementary crossover (idea 3)."""
         self.comp_archive = None
-        if not getattr(self.evo_config, "complementary_crossover_enabled", False):
+        if not (
+            getattr(self.evo_config, "complementary_crossover_enabled", False)
+            or getattr(self.evo_config, "gap_guided_enabled", False)  # needs the archive
+        ):
             return
         from shinka.core.complementary import ComplementaryArchive
 
@@ -1299,6 +1303,28 @@ class ShinkaEvolveRunner:
             self.evo_config.complementary_min_rel_gain,
             len(self.comp_archive.entries),
         )
+
+        self.gap_controller = None
+        if getattr(self.evo_config, "gap_guided_enabled", False):
+            from shinka.core.gap_controller import GapController
+
+            self.gap_controller = GapController(
+                archive=self.comp_archive,
+                patch_types=list(self.evo_config.patch_types),
+                gap_threshold=self.evo_config.gap_threshold,
+                window=self.evo_config.gap_stall_window,
+                complement_cross_prob=self.evo_config.gap_complement_cross_prob,
+                explore_prob=self.evo_config.gap_explore_prob,
+                log_path=f"{self.results_dir}/operator_mode.jsonl",
+            )
+            try:  # resume: rebuild best / last-record position in order
+                for prog in sorted(self.db.get_all_programs(), key=lambda p: p.generation):
+                    meta = prog.metadata or {}
+                    if not (meta.get("_is_island_copy") or meta.get("_spawned_island")):
+                        self.gap_controller.observe(prog)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"Gap controller: could not replay programs: {e}")
+            logger.info("Gap-guided operators ON: %s", self.gap_controller.summary())
 
     async def _setup_prompt_evolution(self):
         """Setup prompt evolution database and components."""
@@ -3715,6 +3741,12 @@ class ShinkaEvolveRunner:
             # shared state is touched, since this awaits).
             cross_kwargs: Dict[str, Any] = {}
             comp_choice = None
+            # Idea 4: the mode decides the crossover / exploration rates.
+            gap_decision = (
+                self.gap_controller.decide(generation)
+                if self.gap_controller is not None
+                else None
+            )
             if self.comp_archive is not None:
                 comp_choice = self.comp_archive.choose_partner(parent_program)
                 if comp_choice is not None:
@@ -3725,8 +3757,13 @@ class ShinkaEvolveRunner:
                             "cross_note": comp_choice.note,
                             "cross_prob": self.evo_config.complementary_cross_prob,
                         }
+                        if gap_decision is not None:
+                            # with idea 4 the mode sets the rate (None = base rate)
+                            cross_kwargs["cross_prob"] = gap_decision.get("cross_prob")
                     else:
                         comp_choice = None
+            if gap_decision is not None and gap_decision.get("operator_probs"):
+                cross_kwargs["operator_probs"] = gap_decision["operator_probs"]
 
             # Get system prompt (potentially evolved)
             current_sys_prompt, current_prompt_id = self._get_current_system_prompt()
@@ -3908,6 +3945,7 @@ class ShinkaEvolveRunner:
                         ),
                         "system_prompt_id": current_prompt_id,  # Track evolved prompt
                         "crossover": cross_info if patch_type == "cross" else None,
+                        "operator_mode": gap_decision,
                         **llm_kwargs,
                         "llm_result": response.to_dict() if response else None,
                     }
@@ -4704,6 +4742,8 @@ class ShinkaEvolveRunner:
                 self.comp_archive.add(program)
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"Complementary archive update error: {e}")
+        if self.gap_controller is not None:
+            self.gap_controller.observe(program)
 
         self._log_program_to_wandb(program)
         logger.info(

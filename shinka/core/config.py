@@ -79,6 +79,13 @@ class EvolutionConfig:
     complementary_cross_prob: float = 0.25  # crossover rate when a partner exists
     complementary_min_rel_gain: float = 0.005  # portfolio gain needed for a partner
     complementary_max_specialists: int = 10
+    # Gap-guided operator choice (shinka/core/gap_controller.py, idea 4).
+    # Needs the per-instance archive of idea 3 (enabled together).
+    gap_guided_enabled: bool = False
+    gap_threshold: float = 0.01  # relative portfolio gap for "complement" mode
+    gap_stall_window: int = 40  # evaluations without a record before "explore"
+    gap_complement_cross_prob: float = 0.35
+    gap_explore_prob: float = 0.5  # family_rewrite (or full) rate in "explore"
     enable_controlled_oversubscription: bool = False
     proposal_target_mode: str = "adaptive"
     proposal_target_min_samples: int = 5
