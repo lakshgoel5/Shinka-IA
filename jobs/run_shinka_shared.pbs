@@ -10,7 +10,7 @@
 # vLLM server started by jobs/serve_shared_vllm.pbs.
 #
 # Usage:
-#   qsub -v PROBLEM=cloudcast -l walltime=06:00:00 jobs/run_shinka_shared.pbs
+#   qsub -v PROBLEM=cloudcast -l walltime=05:00:00 jobs/run_shinka_shared.pbs
 #   qsub -v PROBLEM=heilbronn_triangle jobs/run_shinka_shared.pbs
 # Resume a stopped/walltime-killed run: submit the SAME command again (Shinka resumes from
 # outputs/shinka/<task>_baseline/programs.sqlite; the budget is the total, 500).
@@ -19,9 +19,9 @@
 #
 # Idea 3 (complementary crossover), same settings as the *_budget runs plus idea 3.
 # Output: outputs/shinka/<task>_budget_comp
-#   qsub -v PROBLEM=prism,PROMPT_BUDGET=1,COMPLEMENTARY=1 -l walltime=06:00:00 jobs/run_shinka_shared.pbs
-#   qsub -v PROBLEM=cloudcast,PROMPT_BUDGET=1,COMPLEMENTARY=1 -l walltime=06:00:00 jobs/run_shinka_shared.pbs
-#   qsub -v PROBLEM=signal_processing,PROMPT_BUDGET=1,COMPLEMENTARY=1 -l walltime=06:00:00 jobs/run_shinka_shared.pbs
+#   qsub -v PROBLEM=prism,PROMPT_BUDGET=1,COMPLEMENTARY=1 -l walltime=05:00:00 jobs/run_shinka_shared.pbs
+#   qsub -v PROBLEM=cloudcast,PROMPT_BUDGET=1,COMPLEMENTARY=1 -l walltime=05:00:00 jobs/run_shinka_shared.pbs
+#   qsub -v PROBLEM=signal_processing,PROMPT_BUDGET=1,COMPLEMENTARY=1 -l walltime=05:00:00 jobs/run_shinka_shared.pbs
 #   qsub -v PROBLEM=circle_packing_rect,PROMPT_BUDGET=1,COMPLEMENTARY=1 -l walltime=10:00:00 jobs/run_shinka_shared.pbs
 #   qsub -v PROBLEM=heilbronn_triangle,PROMPT_BUDGET=1,COMPLEMENTARY=1 -l walltime=10:00:00 jobs/run_shinka_shared.pbs
 set -euo pipefail
