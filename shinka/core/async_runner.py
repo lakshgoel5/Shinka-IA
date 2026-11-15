@@ -52,6 +52,12 @@ from shinka.core.async_summarizer import AsyncMetaSummarizer
 from shinka.core.async_novelty_judge import AsyncNoveltyJudge
 from shinka.core.novelty_judge import NoveltyJudge
 from shinka.core.config import EvolutionConfig, FOLDER_PREFIX
+from shinka.core.preflight import (
+    PreflightGate,
+    local_module_names,
+    repair_prompt as preflight_repair_prompt,
+)
+from shinka.edit.apply_diff import write_git_diff
 from shinka.core.pipeline_timing import (
     summarize_timing_metadata,
     with_pipeline_timing,
@@ -424,6 +430,7 @@ class ShinkaEvolveRunner:
         self.async_db = None
         self.comp_archive = None
         self.gap_controller = None
+        self.preflight_gate = None
 
         # LLM clients
         self.llm = AsyncLLMClient(
@@ -1218,6 +1225,7 @@ class ShinkaEvolveRunner:
             await self._setup_prompt_evolution()
 
         self._setup_complementary_archive()
+        self._setup_preflight_gate()
 
         if self.wandb_logger.enabled:
             await self._run_wandb_operation(
@@ -1325,6 +1333,170 @@ class ShinkaEvolveRunner:
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"Gap controller: could not replay programs: {e}")
             logger.info("Gap-guided operators ON: %s", self.gap_controller.summary())
+
+    def _setup_preflight_gate(self) -> None:
+        """Build the pre-flight gate from the seed and evaluator (idea 1)."""
+        self.preflight_gate = None
+        if not getattr(self.evo_config, "preflight_enabled", False):
+            return
+        if str(self.evo_config.language) != "python":
+            logger.warning("Pre-flight gate supports python only; disabled.")
+            return
+        seed_path = self.evo_config.init_program_path
+        if not seed_path or not Path(seed_path).exists():
+            logger.warning("Pre-flight gate needs init_program_path; disabled.")
+            return
+        eval_path = self.evo_config.preflight_evaluator_path
+        evaluator_code = (
+            Path(eval_path).read_text("utf-8")
+            if eval_path and Path(eval_path).exists()
+            else None
+        )
+        self.preflight_gate = PreflightGate(
+            seed_code=Path(seed_path).read_text("utf-8"),
+            evaluator_code=evaluator_code,
+            allowed_modules=self.evo_config.preflight_allowed_modules,
+            local_modules=local_module_names(
+                str(Path(seed_path).parent),
+                str(Path(eval_path).parent) if eval_path else None,
+            ),
+            check_duplicates=self.evo_config.preflight_check_duplicates,
+            log_path=f"{self.results_dir}/preflight_log.jsonl",
+        )
+        # Resume: every program already in the DB counts for the duplicate check.
+        try:
+            for prog in self.db.get_all_programs():
+                if prog.code:
+                    self.preflight_gate.remember(prog.code)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"Pre-flight gate: could not load stored programs: {e}")
+        logger.info(
+            "Pre-flight gate ON: contract=%s, max_repairs=%s, known programs=%s",
+            sorted(self.preflight_gate.required),
+            self.evo_config.preflight_max_repairs,
+            len(self.preflight_gate.known_hashes),
+        )
+
+    async def _preflight_gate_patch(
+        self,
+        *,
+        parent_program: Program,
+        modified_code: str,
+        response: Any,
+        patch_sys: str,
+        patch_type: str,
+        patch_dir: str,
+        generation: int,
+        model_sample_probs: Optional[List[float]],
+        model_posterior: Optional[List[float]],
+    ) -> Dict[str, Any]:
+        """Check an applied patch; on failure, ask the model to repair it.
+
+        Repairs are applied to the failing version (the model edits its own code),
+        then ``original.py``/``edit.diff`` are rewritten against the parent so the
+        stored diff is parent -> final. Returns a dict with ``passed``,
+        ``modified_code``, ``patch_txt``, ``patch_path``, ``cost``, ``rounds``
+        and ``message``.
+        """
+        gate = self.preflight_gate
+        code = modified_code
+        history = getattr(response, "new_msg_history", None) or []
+        cost = 0.0
+        rounds: List[Dict[str, Any]] = []
+        max_repairs = max(0, int(self.evo_config.preflight_max_repairs))
+        lang = str(self.evo_config.language)
+        res = None
+        apply_note = ""
+        repair_calls = 0
+        for repair in range(max_repairs + 1):
+            res = gate.check(
+                code,
+                context={
+                    "generation": generation,
+                    "parent_id": parent_program.id,
+                    "patch_type": patch_type,
+                    "repair_round": repair,
+                },
+            )
+            rounds.append({"ok": res.ok, "failed_checks": res.failed_checks})
+            if res.ok:
+                gate.remember(code)
+                out: Dict[str, Any] = {
+                    "passed": True,
+                    "modified_code": code,
+                    "patch_txt": None,
+                    "patch_path": None,
+                    "cost": cost,
+                    "rounds": rounds,
+                    "repair_calls": repair_calls,
+                    "message": None,
+                }
+                if repair > 0:
+                    pdir = Path(patch_dir)
+                    original = parent_program.code
+                    (pdir / f"original.{self.lang_ext}").write_text(original, "utf-8")
+                    (pdir / f"main.{self.lang_ext}").write_text(code, "utf-8")
+                    write_git_diff(
+                        original,
+                        code,
+                        filename=f"original.{self.lang_ext}",
+                        out_path=pdir / "edit.diff",
+                    )
+                    out["patch_txt"] = (pdir / "edit.diff").read_text("utf-8")
+                    out["patch_path"] = pdir / "edit.diff"
+                return out
+            if repair == max_repairs:
+                break
+
+            repair_msg = apply_note + preflight_repair_prompt(res, patch_type)
+            apply_note = ""
+            reply = await self.llm.query(
+                msg=repair_msg,
+                system_msg=patch_sys,
+                msg_history=history,
+                model_sample_probs=model_sample_probs,
+                model_posterior=model_posterior,
+            )
+            repair_calls += 1
+            if not reply or not reply.content:
+                break
+            cost += reply.cost or 0.0
+            history = getattr(reply, "new_msg_history", None) or []
+            (
+                new_code,
+                n_applied,
+                _out_path,
+                apply_err,
+                _ptxt,
+                _ppath,
+            ) = await apply_patch_async(
+                original_str=code,
+                patch_str=reply.content,
+                patch_dir=patch_dir,
+                language=lang,
+                patch_type=patch_type,
+                verbose=False,
+            )
+            if apply_err is None and n_applied > 0 and new_code:
+                code = new_code
+            else:
+                # The repair did not apply: keep the old code, say why next round.
+                rounds.append({"ok": False, "failed_checks": ["repair_apply"]})
+                apply_note = (
+                    "Your last reply could not be applied "
+                    f"({apply_err or 'no changes applied'}).\n\n"
+                )
+
+        return {
+            "passed": False,
+            "modified_code": code,
+            "patch_txt": None,
+            "patch_path": None,
+            "cost": cost,
+            "rounds": rounds,
+            "repair_calls": repair_calls,
+            "message": "Pre-flight check failed: " + (res.feedback() if res else ""),
+        }
 
     async def _setup_prompt_evolution(self):
         """Setup prompt evolution database and components."""
@@ -3613,6 +3785,38 @@ class ShinkaEvolveRunner:
                     patch_path,
                 ) = result
 
+                preflight_info: Optional[Dict[str, Any]] = None
+                if (
+                    error_msg is None
+                    and num_applied > 0
+                    and getattr(self, "preflight_gate", None) is not None
+                ):
+                    gate_out = await self._preflight_gate_patch(
+                        parent_program=incorrect_program,
+                        modified_code=modified_code,
+                        response=response,
+                        patch_sys=patch_sys,
+                        patch_type="full",
+                        patch_dir=patch_dir,
+                        generation=generation,
+                        model_sample_probs=model_sample_probs,
+                        model_posterior=model_posterior,
+                    )
+                    total_costs += gate_out["cost"]
+                    preflight_info = {
+                        "passed": gate_out["passed"],
+                        "repairs": gate_out["repair_calls"],
+                        "rounds": gate_out["rounds"],
+                    }
+                    if gate_out["passed"]:
+                        modified_code = gate_out["modified_code"]
+                        if gate_out["patch_txt"] is not None:
+                            patch_txt = gate_out["patch_txt"]
+                            patch_path = gate_out["patch_path"]
+                    else:
+                        error_msg = gate_out["message"]
+                        num_applied = 0
+
                 if error_msg is None and num_applied > 0:
                     diff_summary = {}
                     if patch_path:
@@ -3650,6 +3854,7 @@ class ShinkaEvolveRunner:
                         "resample_attempt": resample_attempt,
                         "patch_attempt": patch_attempt + 1,
                         "prompt_budget": budget_report,
+                        "preflight": preflight_info,
                         **llm_kwargs,  # Spread llm_kwargs like _run_patch_async
                         "llm_result": response.to_dict() if response else None,
                     }
@@ -3898,6 +4103,38 @@ class ShinkaEvolveRunner:
                     patch_path,
                 ) = result
 
+                preflight_info: Optional[Dict[str, Any]] = None
+                if (
+                    error_msg is None
+                    and num_applied > 0
+                    and getattr(self, "preflight_gate", None) is not None
+                ):
+                    gate_out = await self._preflight_gate_patch(
+                        parent_program=parent_program,
+                        modified_code=modified_code,
+                        response=response,
+                        patch_sys=patch_sys,
+                        patch_type=patch_type,
+                        patch_dir=patch_dir,
+                        generation=generation,
+                        model_sample_probs=model_sample_probs,
+                        model_posterior=model_posterior,
+                    )
+                    total_costs += gate_out["cost"]
+                    preflight_info = {
+                        "passed": gate_out["passed"],
+                        "repairs": gate_out["repair_calls"],
+                        "rounds": gate_out["rounds"],
+                    }
+                    if gate_out["passed"]:
+                        modified_code = gate_out["modified_code"]
+                        if gate_out["patch_txt"] is not None:
+                            patch_txt = gate_out["patch_txt"]
+                            patch_path = gate_out["patch_path"]
+                    else:
+                        error_msg = gate_out["message"]
+                        num_applied = 0
+
                 if error_msg is None and num_applied > 0:
                     # Success - generate diff summary
                     diff_summary = {}
@@ -3946,6 +4183,7 @@ class ShinkaEvolveRunner:
                         "system_prompt_id": current_prompt_id,  # Track evolved prompt
                         "crossover": cross_info if patch_type == "cross" else None,
                         "operator_mode": gap_decision,
+                        "preflight": preflight_info,
                         **llm_kwargs,
                         "llm_result": response.to_dict() if response else None,
                     }

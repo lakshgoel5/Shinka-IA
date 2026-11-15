@@ -86,6 +86,16 @@ class EvolutionConfig:
     gap_stall_window: int = 40  # evaluations without a record before "explore"
     gap_complement_cross_prob: float = 0.35
     gap_explore_prob: float = 0.5  # family_rewrite (or full) rate in "explore"
+    # Pre-flight gate (shinka/core/preflight.py, next_ideas.md idea 1). Off by default.
+    # Static checks on each applied patch before it is evaluated; on failure the
+    # model is shown the errors and asked to repair (extra LLM calls, no eval).
+    preflight_enabled: bool = False
+    preflight_max_repairs: int = 2  # repair turns per patch before giving up on it
+    preflight_evaluator_path: Optional[str] = None  # derives the interface contract
+    preflight_allowed_modules: List[str] = field(
+        default_factory=lambda: ["numpy", "scipy", "pandas", "networkx"]
+    )
+    preflight_check_duplicates: bool = True
     enable_controlled_oversubscription: bool = False
     proposal_target_mode: str = "adaptive"
     proposal_target_min_samples: int = 5
