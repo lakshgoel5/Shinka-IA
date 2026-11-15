@@ -96,6 +96,11 @@ class DatabaseConfig:
     tie_aware_sampling: bool = False
     tie_aware_rel_tol: float = 1e-6
     tie_aware_dedupe_code: bool = True
+    # Idea 5: duplicates = same per-instance scores (not just same mean), and the
+    # tie penalty applies only when > tie_aware_activation_share of the archive's
+    # top 10 have a duplicate. The unique-score MAD fix stays on regardless.
+    tie_aware_behavioural: bool = False
+    tie_aware_activation_share: float = 0.5
 
     # Beam search parent selection parameters
     num_beams: int = 5

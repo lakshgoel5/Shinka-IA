@@ -64,6 +64,10 @@ def parse_args() -> argparse.Namespace:
                    help="relative score tolerance for tie-aware parent sampling (default 1e-6)")
     p.add_argument("--no-tie-dedupe-code", action="store_true",
                    help="disable normalized code hash deduplication when --tie-aware is on")
+    p.add_argument("--behavioural-ties", action="store_true",
+                   help="idea 5 (implies --tie-aware): duplicates are programs with the same "
+                        "per-instance scores, and the tie penalty applies only when more than "
+                        "half of the archive's top 10 have a duplicate")
     p.add_argument("--export-best-only", action="store_true",
                    help="only write best/ from an existing DB, do not run")
     return p.parse_args()
@@ -151,6 +155,10 @@ def main() -> None:
     evo_config = EvolutionConfig(**evo_kwargs)
 
     db_kwargs = dict(cfg["db_config"])
+    if args.behavioural_ties:
+        args.tie_aware = True
+        db_kwargs["tie_aware_behavioural"] = True
+        print("Behavioural tie penalty ON (activation: >50% of top-10 duplicated)")
     if args.tie_aware:
         db_kwargs["tie_aware_sampling"] = True
         db_kwargs["tie_aware_rel_tol"] = float(args.tie_aware_tol)

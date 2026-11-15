@@ -2,7 +2,7 @@ import json
 import logging
 import sqlite3
 from abc import ABC, abstractmethod
-from typing import Optional, Callable, Any, Tuple
+from typing import Optional, Callable, Any, List, Tuple
 import numpy as np  # type: ignore
 
 logger = logging.getLogger(__name__)
@@ -393,6 +393,37 @@ class WeightedSamplingStrategy(ParentSamplingStrategy):
             if pop_rows:
                 pop_scores = [float(r["combined_score"]) for r in pop_rows]
 
+        # Idea 5: behavioural duplicates (same per-instance scores), and the
+        # penalty only once duplicates crowd the top of the archive.
+        behavioural = tie_aware and bool(getattr(self.config, "tie_aware_behavioural", False))
+        beh_counts: List[int] = []
+        beh_active = True
+        dup_share = None
+        if behavioural:
+            from types import SimpleNamespace
+
+            from .tie_aware import behavioural_tie_counts, duplicate_share_of_top
+
+            if self.island_idx is not None:
+                self.cursor.execute(
+                    "SELECT id, combined_score, text_feedback, metadata FROM programs "
+                    "WHERE correct = 1 AND island_idx = ? AND combined_score IS NOT NULL",
+                    (self.island_idx,),
+                )
+            else:
+                self.cursor.execute(
+                    "SELECT id, combined_score, text_feedback, metadata FROM programs "
+                    "WHERE correct = 1 AND combined_score IS NOT NULL"
+                )
+            pop_progs = [SimpleNamespace(**dict(r)) for r in self.cursor.fetchall()]
+            pop_ids = {p.id for p in pop_progs}
+            pop_progs += [p for p in eligible_programs if p.id not in pop_ids]
+            beh_counts = behavioural_tie_counts(eligible_programs, pop_progs, rel_tol=rel_tol)
+            dup_share = duplicate_share_of_top(eligible_programs, beh_counts, top=10)
+            beh_active = dup_share > float(
+                getattr(self.config, "tie_aware_activation_share", 0.5)
+            )
+
         # Calculate baseline performance (alpha_0) as the median
         scores = [p.combined_score or 0.0 for p in eligible_programs]
         if tie_aware:
@@ -445,17 +476,24 @@ class WeightedSamplingStrategy(ParentSamplingStrategy):
                 # cluster so a newly added tie-clone does not get a fresh h_i = 1.0
                 # novelty bonus, and divide by t_count^2 so tied plateaus are
                 # strongly down-weighted (<5% draw share on tied-top clusters).
-                t_arch = count_score_ties(alpha_i, all_archive_scores, rel_tol=rel_tol)
-                t_pop = count_score_ties(alpha_i, pop_scores, rel_tol=rel_tol)
-                t_count = max(t_arch, t_pop)
+                if behavioural:
+                    from .tie_aware import behaviours_tied
+
+                    t_count = beh_counts[i] if beh_active else 1
+                    same = lambda other_p: behaviours_tied(p, other_p, rel_tol=rel_tol)  # noqa: E731
+                else:
+                    t_arch = count_score_ties(alpha_i, all_archive_scores, rel_tol=rel_tol)
+                    t_pop = count_score_ties(alpha_i, pop_scores, rel_tol=rel_tol)
+                    t_count = max(t_arch, t_pop)
+                    same = lambda other_p: scores_are_tied(  # noqa: E731
+                        alpha_i, other_p.combined_score or 0.0, rel_tol=rel_tol
+                    )
                 tie_counts.append(t_count)
                 if t_count > 1:
                     cluster_children = sum(
                         getattr(other_p, "_effective_children_count", other_p.children_count)
                         for other_p in eligible_programs
-                        if scores_are_tied(
-                            alpha_i, other_p.combined_score or 0.0, rel_tol=rel_tol
-                        )
+                        if same(other_p)
                     )
                     h_i = 1.0 / (1.0 + max(n_i, cluster_children))
                     w_i = (s_i * h_i) / float(t_count * t_count)
@@ -531,6 +569,9 @@ class WeightedSamplingStrategy(ParentSamplingStrategy):
                     "prob_mass_on_top_score": round(float(prob_mass_on_top), 6),
                     "sampled_from_top_score": is_top_score,
                     "sampled_from_tied_top": is_tied_top,
+                    "behavioural": behavioural,
+                    "behavioural_dup_share_top10": dup_share,
+                    "behavioural_penalty_active": beh_active if behavioural else None,
                 },
             )
 

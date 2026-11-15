@@ -183,3 +183,82 @@ def log_tie_aware_event(
             f.write(json.dumps(payload, default=str) + "\n")
     except Exception:
         logger.debug("Could not write tie_aware.jsonl", exc_info=True)
+
+
+# --------------------------------------------------------------------------- #
+# Behavioural duplicates (next_ideas.md idea 5)
+# --------------------------------------------------------------------------- #
+def behaviour_vector(program: Any) -> Optional[Tuple[float, ...]]:
+    """Per-instance scores parsed from the evaluator feedback (idea 3 parser)."""
+    cached = getattr(program, "_behaviour_vec", "unset")
+    if cached != "unset":
+        return cached
+    from shinka.core.complementary import parse_instance_scores
+
+    parsed = parse_instance_scores(getattr(program, "text_feedback", None))
+    vec = tuple(parsed[1]) if parsed else None
+    try:
+        setattr(program, "_behaviour_vec", vec)
+    except Exception:
+        pass
+    return vec
+
+
+def behaviours_tied(
+    a: Any, b: Any, rel_tol: float = 1e-6, abs_tol: float = 1e-9
+) -> bool:
+    """Two programs are behavioural duplicates when every per-instance score
+    matches within tolerance. Without vectors, fall back to the scalar score."""
+    va, vb = behaviour_vector(a), behaviour_vector(b)
+    if va is None or vb is None or len(va) != len(vb):
+        return scores_are_tied(
+            getattr(a, "combined_score", 0.0) or 0.0,
+            getattr(b, "combined_score", 0.0) or 0.0,
+            rel_tol=rel_tol,
+            abs_tol=abs_tol,
+        )
+    return all(
+        scores_are_tied(x, y, rel_tol=rel_tol, abs_tol=abs_tol) for x, y in zip(va, vb)
+    )
+
+
+def is_admin_copy(program: Any) -> bool:
+    """Island copies / spawned copies are the same program, not a duplicate."""
+    meta = getattr(program, "metadata", None) or {}
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta)
+        except Exception:
+            meta = {}
+    return bool(meta.get("_is_island_copy") or meta.get("_spawned_island"))
+
+
+def behavioural_tie_counts(
+    candidates: List[Any],
+    population: List[Any],
+    rel_tol: float = 1e-6,
+) -> List[int]:
+    """For each candidate: how many programs in ``population`` (itself included,
+    administrative copies excluded) behave identically."""
+    pop = [p for p in population if not is_admin_copy(p)]
+    out = []
+    for c in candidates:
+        n = sum(1 for p in pop if behaviours_tied(c, p, rel_tol=rel_tol))
+        if all(getattr(p, "id", None) != getattr(c, "id", None) for p in pop):
+            n += 1  # candidate not in the population list
+        out.append(max(1, n))
+    return out
+
+
+def duplicate_share_of_top(
+    candidates: List[Any], tie_counts: List[int], top: int = 10
+) -> float:
+    """Share of the ``top`` highest-scoring candidates that have a duplicate."""
+    order = sorted(
+        range(len(candidates)),
+        key=lambda i: getattr(candidates[i], "combined_score", 0.0) or 0.0,
+        reverse=True,
+    )[:top]
+    if not order:
+        return 0.0
+    return sum(1 for i in order if tie_counts[i] > 1) / len(order)
