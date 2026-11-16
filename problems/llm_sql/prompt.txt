@@ -1,0 +1,42 @@
+You are improving a Python class that reorders a table so that an LLM prompt cache gets as many hits as possible. Rows are serialized one after another (every field converted with str, NaN as "", fields concatenated with no separator) and sent to an LLM; the part of a row's string that equals a prefix of some earlier row's string is served from the cache. Higher is better.
+
+THE CLASS
+Keep `class Evolved(Algorithm)` (Algorithm comes from `from solver import Algorithm`) and this exact method signature; the evaluator calls
+  Evolved().reorder(df, early_stop=100000, distinct_value_threshold=0.7, row_stop=4, col_stop=2, col_merge=<groups>)
+  def reorder(self, df, early_stop=0, row_stop=None, col_stop=None, col_merge=[], one_way_dep=[], distinct_value_threshold=0.8, parallel=True) -> (pd.DataFrame, list)
+Return (reordered_df, anything); only the DataFrame is used. You may ignore early_stop / row_stop / col_stop / distinct_value_threshold; they are hints the seed uses.
+You choose (1) the order of the rows and (2) for EACH row its own order of fields: row i may put its fields in a different column order than row j. Column names of the output do not matter.
+Helpers on Algorithm: merging_columns(df, cols) replaces cols by one column with their values concatenated in that order; calculate_col_stats(df) returns [(col, n_distinct, avg_len**2, score)] sorted by score = avg_len**2 * (rows per distinct value - 1).
+
+COL_MERGE
+col_merge is a list of column groups (e.g. [["beer/beerId", "beer/name"]]). Each group may either stay as separate fields, or be merged into ONE field equal to the concatenation of all its values in any order (merging_columns does this). Merged groups are always identical per entity (an id and its name), so merging makes one long shared field.
+
+VALIDITY (a single violation scores 0 on that table)
+- Same number of rows. Every output row must contain exactly the fields of one distinct input row: no field dropped, duplicated, edited, split, padded, or copied from another row; no extra text. Empty/NaN cells are ignored, and int/float/bool formatting changes (5 vs 5.0, True vs 1) are tolerated.
+- Never raise. Wrap risky steps in try/except and fall back to a simple valid result (for example: merge the groups, then sort the rows by all columns).
+
+SCORING
+hit(row) = length of the longest common prefix between this row's string and ANY earlier row's string. hit_rate = sum hit / sum of all row lengths.
+Per table: score = 0.95 * hit_rate + 0.05 * (12 - min(12, runtime_seconds)) / 12. Final score = mean over 5 tables.
+Tables (training halves): movies 7500 rows x 8 cols (reviews of 88 movies; long movieinfo text), beer 14239 x 9 (reviews of 1423 beers), BIRD 7460 x 4 (long post bodies, 1023 posts), PDMX 5000 x 57 (music metadata: many bool/number columns, many NaNs), products 7445 x 8 (Amazon reviews of 677 products). The seed reaches hit rates of about 0.79, 0.68, 0.76, 0.43, 0.83 and takes up to ~8 s on PDMX.
+
+HOW TO SEARCH (ideas, not a canned solution)
+A field contributes to the cache only if every field before it in the row also matched. So put long, frequently repeated values first, group rows that share them next to each other, and order the remaining fields by how many rows share each value and how long it is (count-1) * len**2. Good directions: a fast vectorized greedy (sort columns by a sharing score, merge groups, sort rows lexicographically by the chosen order), per-group recursion (within a block of rows sharing the leading value, choose the next best field for that block), treating PDMX's constant and low-cardinality columns specially, and replacing the slow per-row Python loops and threads of the seed with pandas/numpy operations so runtime drops. Measure value sharing with value_counts/groupby, not by scanning rows one by one.
+
+ENVIRONMENT AND LIMITS
+- numpy, scipy, pandas and networkx are installed; nothing else. Code must work on pandas 2.x and 3.x: never write values of another type into a typed column (cast with df.astype(object) first) and do not rely on DataFrame.stack keeping or dropping NaN.
+- Each table must finish in well under 60 seconds; aim for a few seconds (speed is 5% of the score). Do not use multiprocessing (it crashes inside the evaluator); threads are allowed.
+- Be deterministic (no unseeded randomness, no dependence on thread completion order).
+
+HOW TO REPLY (this overrides any other instruction about reply format)
+Reply with SEARCH/REPLACE blocks only, in exactly this form:
+<<<<<<< SEARCH
+(lines to find, copied from the current program character for character, indentation included)
+=======
+(replacement lines)
+>>>>>>> REPLACE
+- Your reply must start with <<<<<<< SEARCH. Do not write the whole file. Do not wrap blocks in code fences. At most one short sentence of explanation after the last block.
+- To rewrite a function body, put ALL of its current lines in SEARCH and the new lines in REPLACE. A separate block may add imports.
+- Every name your REPLACE text calls (function, variable, import) must already exist in the current program or be defined by one of your own REPLACE blocks, applied before the block that calls it. Never call a helper you intend to add but then omit, and never leave a call to a name you are removing elsewhere. Before answering, mentally apply all your blocks to the current program and check that the result has no undefined name.
+- Do not use the "APPROACH / CODE" format, even if an operator instruction asks for it.
+- Edit only inside the EVOLVE-BLOCK. Always return a valid result: wrap risky steps in try/except and fall back to the best valid result found so far.
