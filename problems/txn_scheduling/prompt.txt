@@ -1,0 +1,40 @@
+You are improving a Python function that orders database transactions so that the schedule's makespan (total time to run them under lock conflicts) is as small as possible. Lower makespan is better.
+
+THE FUNCTION
+get_best_schedule(workload, num_seqs) must keep that name and signature; the evaluator calls get_best_schedule(workload, 10) once per workload and uses only the returned schedule. Return (makespan, schedule): schedule is a list containing every transaction id 0..workload.num_txns-1 exactly once.
+
+The workload object (class Workload from txn_simulator, imported outside the evolve block; do not edit or reimplement it) has:
+  workload.num_txns          number of transactions (100 in every workload)
+  workload.txns[t]           list of ops of transaction t, each (op_type 'r'|'w', key, position, txn_len)
+  workload.get_opt_seq_cost(seq)   makespan of running the transactions in order seq; works on a prefix too, so you can grow a schedule greedily
+Transactions conflict on keys: a write blocks later reads and writes of that key, reads only block later writes. Placing conflicting transactions far apart, and letting non-conflicting ones overlap, lowers the makespan.
+
+VALIDITY (a violation scores 0 on that workload)
+- The schedule must be a permutation of all transaction ids: no missing, repeated or extra ids.
+- The makespan is recomputed by the evaluator with its own simulator; the number you return is ignored.
+- Never raise; fall back to a valid schedule (for example list(range(workload.num_txns))).
+
+SCORING
+Per workload: score = 1 - makespan / 1600. Final score = mean over the 3 workloads, i.e. 1 - (sum of makespans) / 4800.
+Workloads: workload_1 has long transactions (16 ops) on a skewed key space and is the hard one (seed makespan 256); workload_2 (seed 55) and workload_3 (seed 54) have short or mostly-padding transactions with a few hot keys. Every makespan counts the same, so gains on any workload help equally.
+
+HOW TO SEARCH (ideas, not a canned solution)
+The seed is a randomized greedy: from a random start, repeatedly try a few random candidates and append the one with the lowest prefix makespan. Improve it with more candidates or all remaining transactions per step, several restarts with different start transactions keeping the best, look-ahead or beam search over prefixes, and local search on the full schedule (swap, move or reverse segments, accept if get_opt_seq_cost falls; simulated annealing with a fixed seed). Use the conflict structure (shared keys, read vs write) to choose candidates instead of only length or write counts, which do not track the true makespan. Cache costs where you can; get_opt_seq_cost on a full schedule takes about a millisecond.
+
+ENVIRONMENT AND LIMITS
+- numpy, scipy, pandas and networkx are installed; nothing else. stdlib + numpy is enough.
+- Each workload must finish in well under 60 seconds; aim for 10-20 seconds at most. Do not use multiprocessing (it crashes inside the evaluator).
+- The evaluator seeds `random` and numpy before each call; keep results deterministic (no time-based seeds or wall-clock-dependent stopping that changes the answer).
+
+HOW TO REPLY (this overrides any other instruction about reply format)
+Reply with SEARCH/REPLACE blocks only, in exactly this form:
+<<<<<<< SEARCH
+(lines to find, copied from the current program character for character, indentation included)
+=======
+(replacement lines)
+>>>>>>> REPLACE
+- Your reply must start with <<<<<<< SEARCH. Do not write the whole file. Do not wrap blocks in code fences. At most one short sentence of explanation after the last block.
+- To rewrite a function body, put ALL of its current lines in SEARCH and the new lines in REPLACE. A separate block may add imports.
+- Every name your REPLACE text calls (function, variable, import) must already exist in the current program or be defined by one of your own REPLACE blocks, applied before the block that calls it. Never call a helper you intend to add but then omit, and never leave a call to a name you are removing elsewhere. Before answering, mentally apply all your blocks to the current program and check that the result has no undefined name.
+- Do not use the "APPROACH / CODE" format, even if an operator instruction asks for it.
+- Edit only inside the EVOLVE-BLOCK. Always return a valid result: wrap risky steps in try/except and fall back to the best valid result found so far.

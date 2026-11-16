@@ -30,6 +30,10 @@
 #   qsub -v PROBLEM=llm_sql,ARM=base -l walltime=06:00:00 jobs/run_shinka_shared.pbs
 # Report on val, and on the whole tables for the published numbers:
 #   python problems/llm_sql/evaluator.py <best.py> --split full
+# Same for txn_scheduling (3 workloads; seed program copied unchanged):
+#   qsub -v PROBLEM=txn_scheduling,ARM=full -l walltime=05:00:00 jobs/run_shinka_shared.pbs
+#   qsub -v PROBLEM=txn_scheduling,ARM=base -l walltime=05:00:00 jobs/run_shinka_shared.pbs
+# its metrics include original_score = 1e6 / (1 + total makespan), the published number.
 #
 # Ablations: one folder per arm, same five lines with ARM=no_gate / no_ties / base.
 # no_partner and no_rate only differ from full on multi-instance tasks (prism,
