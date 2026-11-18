@@ -1,0 +1,444 @@
+\documentclass{article}
+
+\PassOptionsToPackage{numbers,compress}{natbib}
+\usepackage[main,final]{neurips_2026}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsfonts}
+\usepackage{amsmath}
+\usepackage{nicefrac}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{enumitem}
+
+% Numbers that are still being computed (runs in progress). Search for \tbd before submitting.
+\newcommand{\tbd}{\textcolor{red}{\textbf{TBD}}}
+\newcommand{\ours}{\textsc{IA-Evolve}}
+\newcommand{\base}{\textsc{Base}}
+
+\title{Beyond Scalar Fitness: Instance-Aware Program Evolution with a Small Open Model}
+
+\author{%
+  Laksh Goel (cs1230848) \quad Vijay Balaji (cs5231103) \quad Arnav Raj (cs5221652)\\
+  COL870, IIT Delhi\\
+  Submitting member: cs1230848\\
+  Code: \url{https://github.com/lakshgoel5/COL870_Research}
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+LLM-guided program evolution improves a program by repeatedly asking a language model for an edit and keeping the edits that score better. Systems such as AlphaEvolve and ShinkaEvolve rank programs by one number, the mean score over the evaluation instances. On tasks with several instances, this hides useful information: two programs with similar means often win on different instances. We present \ours{}, which keeps each program's vector of per-instance scores and uses it at three points in the search: to avoid choosing parents that only duplicate each other, to choose a crossover partner that is strong where the parent is weak, and to use crossover more when strengths are spread across the population. We study the method with a fixed 30B open model, a 16,384-token context and 500 evaluations per task. In this setting, two safeguards are needed: a static check that catches broken programs before they are evaluated, and a prompt budget that counts tokens correctly. We show that a common way of estimating tokens silently removes the second parent from most crossovers. On five optimization tasks, crossovers with a partner chosen by \ours{} beat their parent 44--71\% of the time, against 2--14\% for ordinary edits. Removing the partner rule or the crossover-rate rule lowers prism and signal below all three seeds of the full method. Final validation scores are on par with strong tuned baselines and far above EvoX and ShinkaEvolve as released. The spread across three seeds is about as large as the gaps between the best configurations, and we discuss what this means for evaluating such systems.
+\end{abstract}
+
+%=====================================================================
+\section{Introduction}
+%=====================================================================
+
+LLM-guided evolution searches over programs. A language model proposes an edit to a program, an evaluator scores the result, and the best programs are kept and edited again. FunSearch~\cite{romera2024funsearch} and AlphaEvolve~\cite{novikov2025alphaevolve} used this loop to find new results in mathematics and computer science, and open systems such as OpenEvolve~\cite{sharma2025openevolve}, ShinkaEvolve~\cite{lange2025shinka} and EvoX~\cite{liu2026evox} made it widely available.
+
+Many of the tasks these systems are used on have several instances. A program that places models on GPUs is scored on many clusters, and a filter is scored on many signals. The evaluator computes a score for each instance and then averages them. The search sees only the average. It selects parents by the average, picks crossover partners by the average, and judges progress by the average.
+
+The average throws information away. On a GPU placement task, the best program in one of our runs averaged 25.72 on the training instances. If, for each instance, we take the best score that \emph{any} stored program reached, the average is 26.17. The difference is strength that already exists in the population but that no single program has. A search that only sees averages cannot tell which programs hold that strength, and so it cannot try to combine them.
+
+We present \textbf{instance-aware evolution} (\ours{}). It keeps the vector of per-instance scores for every program and uses it at three decisions:
+\begin{enumerate}[leftmargin=*,itemsep=1pt,topsep=2pt]
+  \item \textbf{Which parent to choose.} Two programs count as duplicates only if they score the same on every instance, and duplicates are chosen less often when they crowd the top of the population.
+  \item \textbf{Which program to cross with.} The partner is the program that most improves the best-of-both score on each instance. The prompt tells the model which instances each program wins.
+  \item \textbf{How often to cross.} Crossover is used more when the population's per-instance best is far above its best single program, and returns to the default rate when it is not.
+\end{enumerate}
+
+We study \ours{} in a setting many practitioners face: a fixed open model of moderate size (Qwen3-Coder-30B-A3B~\cite{qwen2025qwen3}), a 16,384-token context, and 500 evaluations per task. Here, two safeguards matter. First, programs that break the evaluator's interface waste evaluations, and large merged programs make this more likely; a static pre-flight check catches most of these failures before an evaluation is spent. Second, crossover needs two programs in one prompt. We find that a prompt budget that estimates tokens as characters divided by 2.6, a cautious and common choice, overestimates prompt length by about 60\% on our tasks and silently removes the second parent from 74--80\% of crossovers on two tasks. Counting tokens correctly doubles the share of crossovers that keep their partner.
+
+\paragraph{Contributions.}
+\begin{itemize}[leftmargin=*,itemsep=1pt,topsep=2pt]
+  \item \ours{}, a method that uses per-instance score vectors instead of the mean at three decisions in LLM-guided program evolution (Section~\ref{sec:method}).
+  \item Two safeguards for short contexts, a pre-flight check and a token budget in real tokens, and evidence that a common token estimate silently disables most crossovers (Sections~\ref{sec:method} and~\ref{sec:results}).
+  \item An evaluation on five tasks plus two held-out tasks, with three seeds of the method, four ablations, and a direct measurement of each mechanism (Section~\ref{sec:results}).
+  \item A failure analysis of EvoX and ShinkaEvolve with a small model, including two evaluator loopholes that the search found (Appendix~\ref{app:diagnosis}).
+\end{itemize}
+
+%=====================================================================
+\section{Related work}
+\label{sec:related}
+%=====================================================================
+
+\paragraph{LLM-guided program evolution.} FunSearch~\cite{romera2024funsearch} paired an LLM with an evolutionary database of programs and found new constructions in combinatorics. AlphaEvolve~\cite{novikov2025alphaevolve} extended the idea to whole files and many problem types, including the circle-packing and Heilbronn problems we use. OpenEvolve~\cite{sharma2025openevolve} is an open re-implementation. ShinkaEvolve~\cite{lange2025shinka} focuses on sample efficiency through novelty-based rejection, islands and a mix of edit operators; it is the system we build on. All of these rank programs by a scalar score. \ours{} keeps their loop and changes what the loop sees.
+
+\paragraph{Adapting the search during a run.} EvoX~\cite{liu2026evox} lets the LLM rewrite the search strategy itself when progress stalls, and AdaEvolve~\cite{cemri2026adaevolve} adapts the search with a lighter controller; both are part of SkyDiscover~\cite{liu2026skydiscover}. These methods adapt \emph{how much} to explore. Our gap-scaled crossover rate is also adaptive, but it is driven by a measurable quantity, the portfolio gap, rather than by the LLM's judgement. We use EvoX as a baseline. With our model, it found its best program early on most tasks and did not improve afterwards (Appendix~\ref{app:diagnosis}).
+
+\paragraph{Per-example signals in evolution.} GEPA~\cite{agrawal2026gepa} evolves prompts and keeps a Pareto front over training examples, so a prompt that is best on even one example can survive. This is the closest idea to ours: both keep per-example information that a mean would discard. GEPA uses it to decide which candidates to keep; we use it to decide which programs to combine and how often. In genetic programming, lexicase selection~\cite{helmuth2015lexicase} selects parents on individual test cases instead of an aggregate. Our partner rule applies a related idea to crossover and, because the variation operator is an LLM, also tells the operator which instances each parent wins.
+
+\paragraph{Diversity and bloat.} Novelty search~\cite{lehman2011novelty} and MAP-Elites~\cite{mouret2015mapelites} keep diversity explicitly. Our tie rule is a narrow version of this: it only removes the pressure towards exact behavioural copies. Program growth without gain, known as bloat, is a long-standing problem in genetic programming~\cite{poli2008fieldguide}. With a short context, bloat has a new cost: large programs push the second parent out of the prompt and lead the model to rewrite programs without the functions the evaluator calls.
+
+%=====================================================================
+\section{Method}
+\label{sec:method}
+%=====================================================================
+
+\subsection{Setting and notation}
+
+The search keeps a population $P$ of evaluated programs. In each step it chooses a parent, chooses an operator (a diff edit, a full rewrite, or a crossover with a second program), builds a prompt, asks the LLM for a new program, and evaluates it. A task has $n$ training instances. For a program $p$, the evaluator returns per-instance scores $s(p) = (s_1(p), \dots, s_n(p))$, higher is better, and the usual fitness is the mean $\bar{s}(p) = \frac{1}{n}\sum_i s_i(p)$. \ours{} changes three decisions and adds two safeguards. Everything else is ShinkaEvolve's loop with its default settings.
+
+\subsection{Parent choice: behavioural ties}
+
+When a lineage reaches a plateau, the top of the population fills with programs that score the same. Choosing among them as parents wastes evaluations, since they behave identically. We call two programs duplicates if their score vectors match on every instance (within a relative tolerance of $10^{-6}$). On a task with one instance this reduces to an equal score.
+
+Lowering a duplicate's selection weight helps on plateaus but hurts when a family is still improving, because it pushes the search away from the best family too early. We therefore apply the penalty only when more than half of the ten best programs have a duplicate. When it applies, a program's selection weight is divided by the square of the number of programs it ties with. Otherwise selection is unchanged.
+
+\subsection{Crossover partner: complementary portfolio}
+
+For a parent $p$, \ours{} chooses the partner
+\begin{equation}
+  q^\star = \arg\max_{q \in C,\; q \neq p} \;\; \frac{1}{n} \sum_{i=1}^{n} \max\big(s_i(p),\, s_i(q)\big),
+  \label{eq:partner}
+\end{equation}
+the program whose best-of-both score with $p$ is highest. The candidate set $C$ holds the ten programs with the best mean and a small archive of \emph{specialists}: programs that are strictly best on at least one instance, chosen greedily to cover as many instances as possible (at most ten). A partner is used only if its best-of-both score is at least 0.5\% above $\bar{s}(p)$. Otherwise the crossover uses ShinkaEvolve's usual partner.
+
+The crossover prompt contains both programs and a short note. The note gives both means, the best-of-both score, and the instances on which each program wins by the largest margin, with their scores. It then asks for one program that keeps each program's behaviour where that program wins and, if the two win on recognisably different kinds of input, detects the kind of input and uses the better method for it.
+
+\subsection{Crossover rate: scaled by the portfolio gap}
+
+We define the portfolio gap of the population as
+\begin{equation}
+  g = \frac{\frac{1}{n}\sum_i \max_{q \in P} s_i(q) \;-\; \max_{q \in P} \bar{s}(q)}{\max_{q \in P} \bar{s}(q)} ,
+  \label{eq:gap}
+\end{equation}
+the relative distance between the per-instance best of the population and its best single program. When a complementary partner exists, crossover is drawn with probability
+\begin{equation}
+  r = \max\!\Big(r_0,\; r_{\max}\, \frac{g}{g + g_{1/2}}\Big),
+  \label{eq:rate}
+\end{equation}
+and the other operators keep their relative weights. We use $r_0 = 0.1$ (ShinkaEvolve's default crossover rate), $r_{\max} = 0.5$ and $g_{1/2} = 0.01$, so a gap of 1\% gives a rate of 0.25. When the population's strengths are spread across programs, crossover is used more. When one program already has them all, the rate returns to the default.
+
+\subsection{Safeguard 1: pre-flight check}
+
+Before a program is evaluated, \ours{} checks it statically. The checks are: the program parses; every function the evaluator calls exists with a compatible signature (found by reading the evaluator and the fixed part of the seed program); no name is used on a path that always runs without being defined; every import is available in the evaluator's environment; and the program is not an exact copy, ignoring comments and formatting, of a program already evaluated. If a check fails, the model is shown the problem and asked to fix it, up to two times. These calls use the LLM but no evaluations. For a full rewrite or crossover, the repair asks for small SEARCH/REPLACE edits to the failing program in a fresh, short prompt, because asking for the whole program again inside a conversation that already holds two programs often does not fit the context.
+
+\subsection{Safeguard 2: a prompt budget in real tokens}
+
+Prompts grow as programs grow. We keep each prompt within the context with a budget that, when needed, drops the least useful parts first: the oldest example programs, then their detail, then the last error message, then the crossover partner, and only as a last resort part of the current program. Two details matter for crossover. First, the budget must estimate tokens well. We use 3.8 characters per token, close to the lowest ratio vLLM reported on our prompts. Second, the room left for the reply must match the operator. A diff gets 7,000 tokens, which covers 99\% of the diff replies we observed. A full rewrite, crossover or fix, whose reply is a whole program, gets room for that program ($1.1\times$ its tokens plus 1,000) instead.
+
+\subsection{Single-instance tasks}
+
+On a task with one instance, no partner can raise the best-of-both score and the gap is zero. \ours{} then reduces to ShinkaEvolve with the pre-flight check, the token budget and the tie rule. We keep one configuration for all tasks, so this is the intended behaviour, not a special case.
+
+%=====================================================================
+\section{Tasks and data}
+\label{sec:data}
+%=====================================================================
+
+We use five optimization tasks for the main evaluation and two further tasks, which we did not use while designing the method, as a held-out check. Table~\ref{tab:data} summarises them. Each task provides a seed program, an evaluator and a prompt that describes the task. Prism, cloudcast, LLM-SQL and transaction scheduling come from the ADRS suite of systems problems~\cite{cheng2025adrs}, and circle packing and Heilbronn are AlphaEvolve problems~\cite{novikov2025alphaevolve}. We use the versions packaged in SkyDiscover~\cite{liu2026skydiscover}, with the changes described below.
+
+\begin{table}[t]
+  \caption{Tasks. Instances are train / validation. The limit applies to one instance; a program that exceeds it scores 0 on that instance. Run time is the wall-clock time of a 500-evaluation run of \base{} with several runs sharing one model server (Section~\ref{sec:setup}).}
+  \label{tab:data}
+  \centering
+  \small
+  \begin{tabular}{lp{4.3cm}ccccc}
+    \toprule
+    Task & Program output & Instances & Limit & Seed (val) & Run time \\
+    \midrule
+    prism            & assignment of LLMs to GPUs              & 50 / 100 & 10 s  & 21.19  & 2.9--3.5 h \\
+    cloudcast        & multicast routes between cloud regions  & 5 / 20   & 60 s  & 0.0095 & 3.1--3.5 h \\
+    signal           & filtered version of a noisy time series & 5 / 20   & 10 s  & 0.508  & 2.2--2.7 h \\
+    circle           & centres and radii of 21 circles         & 1 / 1    & 360 s & 0      & 5.0--7.7 h \\
+    Heilbronn        & positions of 11 points                  & 1 / 1    & 360 s & 0      & 2.5--3.5 h \\
+    \midrule
+    LLM-SQL          & column and row order of a table         & 5 / 5    & 60 s  & 0.700  & 3.1--3.3 h \\
+    Txn.\ scheduling & order of 100 transactions               & 3 / 3    & 60 s  & 0.924  & 4.0--4.2 h \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Prism (GPU model placement).} Each instance is a cluster of 5 to 9 GPUs with 80\,GB each, and twice as many models to place, each with a size and a request rate. The program assigns every model to a GPU. An instance's score is the inverse of the highest KV-cache pressure on any GPU, so a placement that overloads one GPU scores low. Placements that use a GPU outside the cluster or exceed memory score 0.
+
+\paragraph{Cloudcast (multicast routing).} Each instance asks for a transfer of data from one cloud region to a set of destination regions, split into partitions, over a fixed graph of regions with transfer costs. The program returns the routes. An instance's score is $1/(1+\text{cost})$. The training instances are the five configurations shipped with the benchmark; the validation instances are twenty further source and destination sets on the same graph.
+
+\paragraph{Signal processing.} Each instance is a noisy, non-stationary time series of one of five types: a sinusoid with trend, several frequencies, a chirp, steps, or a random walk. The program returns a filtered series. The score combines tracking error, smoothness, false reversals, lag, correlation with the clean signal and noise reduction. Training has one signal per type, and validation has four per type.
+
+\paragraph{Circle packing.} Pack 21 non-overlapping circles in a rectangle of perimeter 4 so that the sum of the radii is as large as possible. The score is the sum divided by 2.3658, AlphaEvolve's reported value, so 1.0 matches it.
+
+\paragraph{Heilbronn triangle.} Place 11 points in a triangle so that the smallest triangle formed by any three of them is as large as possible. The score is that area, divided by the area of the outer triangle and by AlphaEvolve's value.
+
+\paragraph{Held-out tasks.} LLM-SQL reorders the columns and rows of a table so that consecutive rows, sent to an LLM, share long prefixes and reuse its prompt cache. Its five instances are real tables; training uses a random half of each table's rows and validation the other half. Transaction scheduling orders 100 database transactions to shorten the schedule when transactions conflict. Its three workloads have no held-out set in the original benchmark, so training and validation use the same workloads.
+
+\paragraph{Changes to the evaluators.} Searches found two loopholes: a zero-cost edge in cloudcast that scored about 100 times the honest best, and prism placements on GPUs outside the cluster. We closed both and re-scored every stored program with the fixed evaluators. All numbers in this paper use the fixed evaluators. Each instance runs in its own process with a time limit, and a crash, timeout or invalid output scores 0 on that instance.
+
+%=====================================================================
+\section{Experimental setup}
+\label{sec:setup}
+%=====================================================================
+
+\paragraph{Model and budget.} All methods use Qwen3-Coder-30B-A3B-Instruct~\cite{qwen2025qwen3}, served with vLLM~\cite{kwon2023vllm} at a context of 16,384 tokens, with temperature 0.99 and top-$p$ 0.95. Each run gets 500 evaluated proposals, and a proposal that fails also counts. Extra LLM calls, such as repairs, do not count towards the 500. Runs have a wall-clock limit of 5 hours for prism, cloudcast, signal and the held-out tasks, and 10 hours for circle and Heilbronn. Several runs share one model server.
+
+\paragraph{Baselines.}
+\begin{itemize}[leftmargin=*,itemsep=1pt,topsep=2pt]
+  \item \textbf{EvoX}~\cite{liu2026evox}, as released in SkyDiscover.
+  \item \textbf{ShinkaEvolve}~\cite{lange2025shinka}, as released, with our model and budget.
+  \item \textbf{\base}: ShinkaEvolve with the token budget of Section~\ref{sec:method} and every other part of \ours{} switched off. It separates the effect of the method from the effect of the budget.
+  \item \textbf{Tuned ShinkaEvolve variants}: two strong variants we built and tuned on the same tasks, \emph{forced rewrites} and \emph{evaluator diagnostics} (Appendix~\ref{app:variants}). They show how far careful engineering of the search can go in this setting.
+\end{itemize}
+
+\paragraph{Selecting the program to report.} After a run, we take its ten best distinct programs by training score, score them on the validation split, and report the best. We use the same rule for every method.
+
+\paragraph{Seeds.} \ours{} has three runs per task. Because of compute limits, every other configuration has one run. Runs are not seeded explicitly; repeats differ through sampling.
+
+\paragraph{Summary score.} To compare across tasks, we divide each validation score by the best score in its column and average over tasks.
+
+%=====================================================================
+\section{Results}
+\label{sec:results}
+%=====================================================================
+
+\subsection{Main results}
+
+\begin{table}[t]
+  \caption{Validation scores. ``Mean (4)'' divides each score by the best in its column and averages over the four tasks other than circle; ``Mean (5)'' includes circle. EvoX is the single best program of its run. ShinkaEvolve's cloudcast program used the loophole and scores 0 with the fixed evaluator. $^\ast$Three further ShinkaEvolve seeds from a separate setup run by collaborators, scored with our protocol; their circle runs stopped at the 10-hour limit after 251--302 evaluations. One of their Heilbronn programs scored 0.886 on the cluster and 0.192 on the re-scoring machine; with the cluster value their Heilbronn mean is 0.804.}
+  \label{tab:main}
+  \centering
+  \small
+  \setlength{\tabcolsep}{4.5pt}
+  \begin{tabular}{lccccccc}
+    \toprule
+    & prism & cloudcast & signal & circle & Heilbronn & Mean (4) & Mean (5) \\
+    \midrule
+    Seed program                  & 21.19 & 0.0095 & 0.508 & 0     & 0     & 0.578 & 0.462 \\
+    EvoX                          & 21.82 & 0.0095 & 0.660 & 0.886 & 0.605 & 0.805 & 0.821 \\
+    ShinkaEvolve                  & 25.69 & 0      & 0.690 & 0.935 & 0.871 & 0.723 & 0.766 \\
+    ShinkaEvolve, mean of 3$^\ast$ & 25.40 & 0.0112 & 0.695 & 0.980 & 0.572 & 0.878 & 0.899 \\
+    \base                         & 25.71 & 0.0116 & 0.692 & 0.998 & 0.857 & 0.970 & 0.976 \\
+    Tuned: forced rewrites        & 25.71 & 0.0115 & 0.710 & 0.998 & 0.844 & 0.971 & 0.977 \\
+    Tuned: evaluator diagnostics  & 25.69 & 0.0116 & 0.663 & 0.974 & 0.883 & 0.967 & 0.969 \\
+    \midrule
+    \ours{}, seed 1               & 25.71 & 0.0116 & 0.710 & 0.980 & 0.785 & 0.956 & 0.961 \\
+    \ours{}, seed 2               & 25.69 & 0.0116 & 0.694 & 0.999 & 0.855 & 0.970 & 0.976 \\
+    \ours{}, seed 3               & 25.33 & 0.0115 & 0.761 & 0.999 & 0.750 & 0.956 & 0.965 \\
+    \ours{}, mean of 3            & 25.58 & 0.0116 & 0.722 & 0.993 & 0.797 & 0.961 & 0.968 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Table~\ref{tab:main} shows the results.
+\begin{itemize}[leftmargin=*,itemsep=1pt,topsep=2pt]
+  \item \ours{} and the strong baselines are far above EvoX and ShinkaEvolve as released. Most of the gap to ShinkaEvolve comes from the token budget: without it, many replies are cut off by the context or rejected as too long (Appendix~\ref{app:diagnosis}).
+  \item Against three seeds of ShinkaEvolve, \ours{} has the higher mean on prism (25.58 vs 25.40), cloudcast (0.0116 vs 0.0112), signal (0.722 vs 0.695) and circle (0.993 vs 0.980). On Heilbronn the comparison depends on the scoring machine (0.797 against 0.572, or 0.804 with the cluster score).
+  \item \ours{} is on par with \base{} and the tuned variants. Its best seeds match the best prism and cloudcast results, give the best signal result we observed (0.761) and the best circle result (0.999).
+  \item The three seeds of \ours{} spread from 0.694 to 0.761 on signal and from 0.750 to 0.855 on Heilbronn. This spread is as large as the differences between the top four configurations, so the table cannot rank them. We return to this in Section~\ref{sec:discussion}.
+\end{itemize}
+
+\subsection{Does each mechanism do what it is meant to?}
+\label{sec:mechanisms}
+
+Final scores are noisy, so we also measure each mechanism directly. Effects at this level are large.
+
+\paragraph{Complementary partners make crossover work.} In runs that use the partner rule, children of a complementary crossover beat their parent 44\% of the time on signal, 46\% on prism and 71\% on cloudcast. Ordinary diffs beat their parent 2--14\% of the time. A chosen partner makes a successful child three to five times more likely. Part of this gap is expected, since a merge can beat the weaker of two parents easily, but the parent is usually the stronger program because it is chosen by fitness.
+
+\paragraph{The partner reaches the model.} With a token estimate of 2.6 characters per token, the partner was dropped from 63 of 85 planned crossovers on prism and 97 of 124 on cloudcast in one run, and from 94 of 117 on prism in another. Replaying the same parent and partner pairs with the budget of Section~\ref{sec:method}, the partner is kept in 75\% of prism crossovers instead of 36\%, 41\% of cloudcast crossovers instead of 20\%, and 91\% of signal crossovers instead of 83\%. With the densest prompts we measured, no prompt plus reply exceeded the context.
+
+\paragraph{The pre-flight check stops wasted evaluations.} Replayed on stored programs, the check catches 176 of 182 failed signal programs in one run and 179 of 200 in another, including every \texttt{process\_signal} interface failure. On the other tasks, most failures are validator rejections, such as overlapping circles, and timeouts, which no static check can find. In live runs, 91--98\% of programs passed at the first check. Repairs succeeded for most diffs (11 of 12 on signal, 22 of 25 on Heilbronn) and for few whole-program replies (3 of 10). The most common catch was an exact duplicate. On signal, 94--97\% of \ours{}'s evaluations produced a valid program, against 75\% for ShinkaEvolve with the token budget alone.
+
+\paragraph{The tie rule switches on only on plateaus.} The penalty was active for 87\% of parent choices on cloudcast, where most runs reach the same top program, and for 4--12\% on the other tasks.
+
+\subsection{Ablations}
+\label{sec:ablations}
+
+Each ablation removes one part of \ours{} and keeps everything else, and is one run. The partner and rate parts act only on tasks with several instances, so those ablations run on prism, cloudcast and signal; we did not run the tie ablation on circle and Heilbronn. Ablation runs shared model servers with other runs, and five of them stopped at their time limit before 500 evaluations (marked $^\dagger$ in Table~\ref{tab:ablation}). For these we compare at equal budget: each ablation run and each of the three \ours{} seeds is cut to its first 319 (prism), 302 (cloudcast) or 363 (signal) evaluations, and we report the best of the top ten programs of the cut run, as in the main results.
+
+\begin{table}[t]
+  \caption{Ablations: validation score of the reported program. Ablation rows are one run each. $^\dagger$: compared at equal budget, the first 319 / 302 / 363 evaluations on prism / cloudcast / signal; compare with the second row. Other cells use the full 500 evaluations; compare with the first row. Ranges are over the three seeds. ``--'': the part has no effect on that task; n/r: not run.}
+  \label{tab:ablation}
+  \centering
+  \small
+  \setlength{\tabcolsep}{4.5pt}
+  \begin{tabular}{lccccc}
+    \toprule
+    & prism & cloudcast & signal & circle & Heilbronn \\
+    \midrule
+    \ours{}, 500 evaluations          & 25.58 & 0.0116 & 0.722 & 0.993 & 0.797 \\
+    \quad range of 3 seeds            & \footnotesize 25.33--25.71 & \footnotesize .0115--.0116 & \footnotesize .694--.761 & \footnotesize .980--.999 & \footnotesize .750--.855 \\
+    \ours{}, equal budget$^\dagger$   & 25.54 & 0.0115 & 0.714 & & \\
+    \quad range of 3 seeds            & \footnotesize 25.23--25.70 & \footnotesize .0115--.0116 & \footnotesize .689--.760 & & \\
+    \midrule
+    without pre-flight check          & 25.66$^\dagger$ & 0.0122$^\dagger$ & 0.698$^\dagger$ & 1.000 & 0.645 \\
+    without behavioural ties          & 25.34$^\dagger$ & 0.0116$^\dagger$ & 0.692$^\dagger$ & n/r & n/r \\
+    without complementary partner     & 25.13 & 0.0116 & 0.683 & --   & --   \\
+    without gap-scaled rate           & 24.03 & 0.0122 & 0.645$^\dagger$ & --   & --   \\
+    \midrule
+    \base{} (all parts off)           & 25.71 & 0.0116 & 0.692 & 0.998 & 0.857 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Table~\ref{tab:ablation} shows what each part does, with the caveat that every ablation is a single run and the seed range of \ours{} is wide.
+\begin{itemize}[leftmargin=*,itemsep=1pt,topsep=2pt]
+  \item \textbf{Complementary partner.} Without it, prism (25.13) and signal (0.683) fall below all three \ours{} seeds; cloudcast does not change. This is the clearest result and agrees with the crossover success rates above.
+  \item \textbf{Gap-scaled rate.} Without it, prism drops to 24.03 and signal to 0.645, both below every seed. On cloudcast the run without it found the best cloudcast program we have seen (0.0122).
+  \item \textbf{Pre-flight check.} Removing it gives mixed results: prism, signal and circle are within or above the seed range, cloudcast is higher (0.0122), and Heilbronn is much lower (0.645, against 0.750--0.855). The check saves evaluations (Section~\ref{sec:mechanisms}), but on these runs the saving did not translate into a consistent change in the final score.
+  \item \textbf{Behavioural ties.} Without them, prism is at the bottom of the seed range and the other two tasks are inside it, so the effect is small or absent.
+\end{itemize}
+
+\subsection{Held-out tasks}
+\label{sec:extra}
+
+We ran \ours{} and \base{} three times each on LLM-SQL and transaction scheduling. Both tasks have several instances, so every part of the method can act.
+
+\begin{table}[t]
+  \caption{Held-out tasks: validation score, mean and range over three runs. Four transaction-scheduling runs (two of each method) lost their model server and stopped after 438--478 of the 500 evaluations.}
+  \label{tab:extra}
+  \centering
+  \small
+  \begin{tabular}{lcc}
+    \toprule
+    & LLM-SQL & Transaction scheduling \\
+    \midrule
+    Seed program & 0.700 & 0.924 \\
+    \base        & 0.711 (0.710--0.712) & 0.947 (0.946--0.948) \\
+    \ours{}      & 0.713 (0.709--0.716) & 0.946 (0.944--0.947) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+On LLM-SQL, \ours{} is slightly ahead of \base{} (0.713 against 0.711), and its best run is the best of the six (0.716). On transaction scheduling the two are level: all six runs land between 0.944 and 0.948, and \base{} is ahead by 0.001. The ranges overlap on both tasks, so the held-out check shows that the method transfers without harm, not that it wins.
+
+%=====================================================================
+\section{Discussion}
+\label{sec:discussion}
+%=====================================================================
+
+\paragraph{Per-instance information is cheap and useful.} Every multi-instance evaluator already computes per-instance scores. Using them costs no evaluations, and it turns crossover from a rarely successful operator into the most successful one we measured. The benefit shows more clearly at the level of the mechanism than in final scores. Two reasons are likely: crossover is still a minority of calls, and on our tasks the best programs often reach a ceiling where a better combination is hard to find.
+
+\paragraph{A silent failure in prompt budgets.} The token estimate is easy to get wrong and hard to notice. Nothing fails; the search simply does much less crossover than it is configured to do. The same budget also reserved a fixed 3,000 tokens for every reply, which is too little when the reply is a whole program. Anyone running these systems with a short context should check the budget against the token counts their server reports.
+
+\paragraph{Single runs are not enough.} Most reports on LLM-guided evolution use one run per configuration. Our three seeds of the same method differ by 0.07 on signal and 0.10 on Heilbronn, and in an earlier comparison a change that hardly touched Heilbronn's prompts moved its score by 0.17. A difference of a few percent between two single runs says little. Measurements of mechanisms, such as how often a child beats its parent, are far more stable.
+
+\paragraph{Which program to report.} The program with the best training score is not always the safest. In one run the best prism program used more GPUs than allowed, and the second best was valid and scored 25.70. Circle and Heilbronn programs are deterministic on one machine but can differ across machines: ten circle programs that all scored 0.9993 on our cluster scored between 0.43 and 0.98 on a laptop. Re-scoring the top ten programs, and preferring programs that score the same on two machines, makes the reported result more reliable. For the course leaderboard, which takes one program per task, we submit for each task the program with the best validation score across the top ten of all three seeds; every task uses the same method configuration, and only the seed can differ between tasks.
+
+\paragraph{Origin of the method.} \ours{} grew out of a failure analysis of the baselines (Appendix~\ref{app:diagnosis}) and ten search variants we evaluated before it (Appendix~\ref{app:variants}). Three observations from that work led to it: the portfolio gap on multi-instance tasks, the high success rate of crossover with a chosen partner, and the loss of the evaluator's interface when programs grow.
+
+%=====================================================================
+\section{Limitations}
+%=====================================================================
+
+Most configurations have one run and \ours{} has three, so small differences are not reliable. We used one model and one context size. Three parts of the method do nothing on single-instance tasks, which are two of our five main tasks. Some ablation runs stopped at their time limit before 500 evaluations, and each ablation is a single run. The signal evaluator does not require the filter to be causal, so absolute signal scores may be optimistic, although every method is scored the same way. We closed two evaluator loopholes during the project; others may remain.
+
+%=====================================================================
+\section{Conclusion}
+%=====================================================================
+
+We presented instance-aware evolution, which replaces the mean score with the per-instance score vector when choosing parents, choosing crossover partners and setting the crossover rate. With a small open model and a short context, it needs two safeguards: a pre-flight check and a prompt budget that counts tokens correctly. The partner rule makes crossover several times more successful than an ordinary edit, and the corrected budget lets the partner reach the model about twice as often. Final scores are on par with strong tuned baselines and well above EvoX and ShinkaEvolve as released, and run-to-run variation is as large as the gaps between the best methods. We hope these results encourage reporting several runs and measuring mechanisms directly.
+
+\bibliographystyle{plain}
+\bibliography{refs}
+
+\newpage
+\appendix
+
+%=====================================================================
+\section{Failure analysis of the baselines}
+\label{app:diagnosis}
+%=====================================================================
+
+We ran EvoX and ShinkaEvolve unchanged with the same model, tasks and budget, and recorded every model call. Table~\ref{tab:evaluable} gives the share of calls that produced a program that could be evaluated.
+
+\begin{table}[h]
+  \caption{Share of model calls that produced an evaluable program.}
+  \label{tab:evaluable}
+  \centering
+  \small
+  \begin{tabular}{lccccc}
+    \toprule
+    & prism & cloudcast & signal & circle & Heilbronn \\
+    \midrule
+    EvoX                           & 0.49 & 0.53 & 0.87 & 0.54 & 0.97 \\
+    ShinkaEvolve                   & 0.57 & 0.76 & 0.86 & 0.69 & 1.00 \\
+    ShinkaEvolve with token budget & 0.95 & 0.92 & 0.97 & 0.91 & 0.99 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Replies that cannot be used.} EvoX asks only for diffs. On circle, cloudcast and prism, about half of its replies had no SEARCH/REPLACE block. ShinkaEvolve also asks for full rewrites; there, 449 replies had no closed code block, most because the model ended the program with \texttt{</CODE>} instead of a closing fence.
+
+\paragraph{Prompts that fill the context.} Programs grow during a run, and the prompt shows several of them. On circle, a late prompt was about 14,500 tokens, which left about 1,900 for the reply. Forty-eight accepted circle diffs ended exactly at the 16,384-token limit, and 59 circle prompts were longer than the limit and were rejected. Heilbronn programs stay small, and Heilbronn had none of these failures. This explains why the evaluable share differs so much between tasks with the same instructions. A token budget removed most of this waste (Table~\ref{tab:evaluable}) and stopped the rise in failures late in the run: in the last quarter, failed calls fell from 38\% to 11\% on circle, 50\% to 5\% on cloudcast, 69\% to 4\% on prism and 36\% to 2\% on signal. The best scores did not change beyond noise.
+
+\paragraph{Stagnation.} EvoX found its best circle, prism and Heilbronn programs early (by evaluations 45, 49 and 140) and did not improve afterwards, and on cloudcast it never beat the seed. ShinkaEvolve kept finding better programs late in the run on four tasks.
+
+\paragraph{Loopholes.} ShinkaEvolve's cloudcast run reached 0.974 by using a zero-cost edge, and a later prism run reached 40.65 by placing models on GPUs outside the cluster. Both evaluators were fixed (Section~\ref{sec:data}).
+
+%=====================================================================
+\section{Search variants evaluated before \ours{}}
+\label{app:variants}
+%=====================================================================
+
+Before arriving at \ours{}, we built and evaluated ten variants of ShinkaEvolve with the token budget. Each targets one weakness from Appendix~\ref{app:diagnosis}. Table~\ref{tab:variants} gives the validation score of each variant's best program by training score, the protocol we used at that stage.
+
+\begin{itemize}[leftmargin=*,itemsep=1pt,topsep=2pt]
+  \item \textbf{Diverse start.} Ask the model for eight different algorithm families, seed one island per family, and halve the islands at evaluations 100 and 200.
+  \item \textbf{Forced rewrites.} Tag each program with its algorithm family, and in 15\% of calls ask for a complete program in a family the current best does not use. The model switched family on every such call, and on Heilbronn the run found ten new best programs after evaluation 100, against one for the base.
+  \item \textbf{Constant tuning.} At evaluations 150 and 350, tune the numeric constants of the top three programs with a small black-box optimizer (40 evaluations in total).
+  \item \textbf{Tie-aware parents.} Remove duplicate programs and divide a parent's weight by the number of programs with the same mean score. This cut the share of parents taken from a tied plateau to under 5\% on four tasks, but on signal it left the best family too early. \ours{}'s tie rule adds the activation condition to avoid this.
+  \item \textbf{Evaluator diagnostics.} Show the model a short task-specific diagnosis of the current program and the five most common failure messages so far. On signal, this raised the validity of full rewrites from 32\% to 81\%.
+  \item \textbf{Pre-flight check}, \textbf{complementary crossover}, \textbf{gap-guided operators} and \textbf{behavioural ties}: early versions of the parts of \ours{}, each run on its own and with the old token estimate. The gap-guided version also had an ``explore'' mode that forced rewrites when the search stalled; its diffs beat their parent only 0.7--8.7\% of the time, so \ours{} does not use it.
+  \item \textbf{Protected incubation.} Give a new algorithm family a few protected evaluations before it must compete. Only 12--39 programs per run were incubated, and they produced one new best in total.
+\end{itemize}
+
+\begin{table}[h]
+  \caption{Validation score of the best program by training score for each variant (one run each). The forced-rewrite prism entry uses the best program that respects the GPU limit. The complementary-crossover circle program scored 1.0 on the cluster and failed on the re-scoring machine. The pre-flight variant's cloudcast, circle and Heilbronn runs were not re-scored.}
+  \label{tab:variants}
+  \centering
+  \small
+  \begin{tabular}{lccccc}
+    \toprule
+    Variant & prism & cloudcast & signal & circle & Heilbronn \\
+    \midrule
+    ShinkaEvolve with token budget & 25.40 & 0.0111 & 0.684 & 0.938 & 0.702 \\
+    Diverse start            & 25.36 & 0.0116 & 0.686 & 0.998 & 0.685 \\
+    Forced rewrites          & 25.64 & 0.0115 & 0.710 & 0.998 & 0.844 \\
+    Constant tuning          & 25.30 & 0.0116 & 0.710 & 0.990 & 0.782 \\
+    Tie-aware parents        & 25.61 & 0.0121 & 0.611 & 0.992 & 0.830 \\
+    Evaluator diagnostics    & 25.67 & 0.0116 & 0.663 & 0.974 & 0.883 \\
+    Pre-flight check         & 25.60 & --     & 0.626 & --    & --    \\
+    Complementary crossover  & 25.57 & 0.0116 & 0.664 & 0     & 0.784 \\
+    Gap-guided operators     & 25.46 & 0.0116 & 0.583 & 0.999 & 0.793 \\
+    Behavioural ties         & 25.70 & 0.0116 & 0.701 & 1.000 & 0.726 \\
+    Protected incubation     & 25.63 & 0.0118 & 0.557 & 0.984 & 0.970 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{The interface failure.} One variant shows why \ours{} needs the pre-flight check. In the gap-guided run on signal, the share of valid programs fell from about 90\% to 35--40\% after evaluation 200. In the last 250 evaluations, 78 programs failed with \texttt{NameError: name 'process\_signal' is not defined}. Merged programs had grown to about 17,700 characters, the budget fell back to its smallest prompt, the partner was dropped, and the model rewrote the program without the function the evaluator calls.
+
+%=====================================================================
+\section{Settings and compute}
+\label{app:settings}
+%=====================================================================
+
+\begin{table}[h]
+  \caption{Settings of \ours{}. All other settings are ShinkaEvolve's defaults.}
+  \centering
+  \small
+  \begin{tabular}{ll}
+    \toprule
+    Setting & Value \\
+    \midrule
+    Operators (default mix)                         & diff 0.6, full rewrite 0.3, crossover 0.1 \\
+    Islands, archive size                           & 2, 40 \\
+    Context, characters per token                   & 16,384 tokens, 3.8 \\
+    Reply room: diff / whole program                & 7,000 tokens / $1.1\times$ program tokens $+$ 1,000 \\
+    Partner: candidates, specialists, minimum gain  & top 10, up to 10, 0.5\% \\
+    Rate: $r_0$, $r_{\max}$, $g_{1/2}$              & 0.1, 0.5, 0.01 \\
+    Tie rule: tolerance, activation                 & $10^{-6}$ relative, $>$50\% of top 10 have a duplicate \\
+    Pre-flight check: repair rounds                 & 2 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Compute.} Each model server used one GPU and served three to nine searches at a time. Each search used 16 CPU cores and ran four evaluations at a time with four instance workers each. Validation re-scoring ran on a laptop CPU.
+
+\end{document}
