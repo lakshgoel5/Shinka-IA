@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Run the repository's SkyDiscover pipeline.
+--iterations max discovery iterations
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+from pathlib import Path
+
+from skydiscover import Runner
+from skydiscover.optimize.config import apply_overrides, load_config
+
+
+ROOT = Path(__file__).resolve().parent
+# problems/ is next to this file, or one/two levels up (submission folder, or beside it).
+PROBLEMS_ROOT = next((p for p in (ROOT / "problems", ROOT.parent / "problems", ROOT.parent.parent / "problems") if p.is_dir()), ROOT / "problems")
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Run SkyDiscover on one of the repository benchmark problems."
+    )
+    parser.add_argument(
+        "problem",
+        choices=sorted(
+            path.name
+            for path in PROBLEMS_ROOT.iterdir()
+            if path.is_dir() and not path.name.startswith("__")
+        ),
+        help="Problem directory under problems/",
+    )
+    parser.add_argument(
+        "--iterations",
+        "-i",
+        type=int,
+        default=None,
+        help="Maximum number of discovery iterations (defaults to config.yaml)",
+    )
+    parser.add_argument(
+        "--output",
+        "-o",
+        type=Path,
+        default=None,
+        help="Directory for SkyDiscover output",
+    )
+    parser.add_argument(
+        "--api-base",
+        default=None,
+        help=(
+            "Override config.yaml's llm.api_base (e.g. "
+            "http://<gpu-node-hostname>:8000/v1 to point a CPU-only job at a "
+            "vLLM server running on a different node). Config files are left "
+            "untouched; the override is applied in-process to config.llm and "
+            "config.llm.guide_models/evaluator_models before the run starts."
+        ),
+    )
+    parser.add_argument(
+        "--checkpoint",
+        type=Path,
+        default=None,
+        help=(
+            "Resume from this checkpoint directory (e.g. "
+            "<output>/checkpoints/checkpoint_250). Reloads the scored solution "
+            "population and continues the iteration counter; the EvoX "
+            "search-strategy state (any LLM-evolved sampling strategy, "
+            "stagnation counter) is NOT restored and restarts from the stock "
+            "strategy. --iterations counts iterations from the resume point, "
+            "not an absolute target: to reach iteration 500 after resuming "
+            "from checkpoint_250, pass --iterations 250."
+        ),
+    )
+    parser.add_argument(
+        "--prompt-budget",
+        action="store_true",
+        help=(
+            "Experiment: keep the input prompt under a token budget by dropping the "
+            "least valuable sections first (old history -> compact history -> error "
+            "only -> bare minimum -> truncated program). Off by default. Decisions are "
+            "logged to <output>/prompt_budget.jsonl."
+        ),
+    )
+    parser.add_argument(
+        "--prompt-budget-input-tokens",
+        type=int,
+        default=None,
+        help=(
+            "Input-token budget for --prompt-budget (default: 16384 context - 3000 "
+            "reserved for the reply = 13384). Lower it to test whether SHORTER prompts "
+            "raise the valid rate."
+        ),
+    )
+    return parser.parse_args()
+
+
+async def run(
+    problem: str,
+    iterations: int | None,
+    output: Path | None,
+    checkpoint: Path | None,
+    api_base: str | None,
+    prompt_budget: bool = False,
+    prompt_budget_input_tokens: int | None = None,
+) -> int:
+    problem_dir = PROBLEMS_ROOT / problem
+    config = load_config(problem_dir / "config.yaml")
+
+    # prompt.txt is the only problem-level customization.
+    system_prompt = (problem_dir / "prompt.txt").read_text(encoding="utf-8")
+    config.context_builder.system_message = system_prompt
+    config.llm.update_model_params({"system_message": system_prompt}, overwrite=True)
+
+    if prompt_budget:
+        # Same switch for every task (config.yaml files stay untouched).
+        config.context_builder.prompt_budget_enabled = True
+        if prompt_budget_input_tokens:
+            config.context_builder.prompt_budget_max_input_tokens = prompt_budget_input_tokens
+        print(
+            "Prompt budget ON: input <= "
+            f"{config.context_builder.prompt_budget_input_tokens} tokens"
+        )
+
+    if api_base:
+        # Same override for every task; config.yaml files are untouched —
+        # this only changes which host:port the LLM calls go to (e.g. a
+        # shared vLLM server on a GPU node reached from a CPU-only node).
+        apply_overrides(config, api_base=api_base)
+        print(f"Overriding llm.api_base -> {api_base}")
+
+    runner = Runner(
+        evaluation_file=str(problem_dir / "evaluator.py"),
+        initial_program_path=str(problem_dir / "initial_program.py"),
+        config=config,
+        output_dir=str(output) if output is not None else None,
+    )
+    if checkpoint is not None:
+        if not checkpoint.exists():
+            print(f"Checkpoint directory not found: {checkpoint}")
+            return 1
+        print(f"Resuming from checkpoint: {checkpoint}")
+    best = await runner.run(
+        iterations=iterations,
+        checkpoint_path=str(checkpoint) if checkpoint is not None else None,
+    )
+
+    if best is None:
+        print("Discovery complete: no valid program was produced.")
+        return 1
+
+    print("Discovery complete.")
+    print(f"Best score: {best.metrics.get('combined_score', 'unavailable')}")
+    print(f"Output: {runner.output_dir}")
+    return 0
+
+
+def main() -> int:
+    args = parse_args()
+    return asyncio.run(
+        run(
+            args.problem,
+            args.iterations,
+            args.output,
+            args.checkpoint,
+            args.api_base,
+            args.prompt_budget,
+            args.prompt_budget_input_tokens,
+        )
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
