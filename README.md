@@ -1,4 +1,4 @@
-GitHub: https://github.com/lakshgoel5/Shinka-IA (branch `main`; method code on branch `instance-aware`)
+GitHub: https://github.com/lakshgoel5/Shinka-IA
 
 # IA-Evolve: Instance-Aware Program Evolution
 
