@@ -1,0 +1,41 @@
+#!/bin/bash
+#PBS -N evox_heilbronn
+#PBS -P col870.cs1230848.course
+#PBS -q standard
+#PBS -l select=1:ncpus=16:ngpus=1
+#PBS -l walltime=10:00:00
+#PBS -o /home/cse/btech/cs1230848/Sem7/COL870/project/jobs/logs/evox_heilbronn_triangle.out
+#PBS -e /home/cse/btech/cs1230848/Sem7/COL870/project/jobs/logs/evox_heilbronn_triangle.err
+set -euo pipefail
+
+PROJ="/home/cse/btech/cs1230848/Sem7/COL870/project"
+ROOT="$PROJ/COL870_Research"
+PY="$ROOT/.venv/bin/python"
+LOG="$PROJ/jobs/logs"
+cd "$ROOT"
+mkdir -p "$LOG"
+
+source "$PROJ/vllm_env/bin/activate"
+export HF_HUB_OFFLINE=1 PYTHONUNBUFFERED=1 TOKENIZERS_PARALLELISM=false
+export EVAL_PARALLEL=8 VLLM_USE_FLASHINFER_SAMPLER=0 TORCHINDUCTOR_COMPILE_THREADS=1
+export VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
+unset http_proxy https_proxy ftp_proxy HTTP_PROXY HTTPS_PROXY
+
+bash "$PROJ/serve_qwen.sh" > "$LOG/vllm_evox_heilbronn_triangle.log" 2>&1 &
+VLLM_PID=$!
+trap 'kill "$VLLM_PID" 2>/dev/null || true' EXIT
+for i in $(seq 1 180); do
+  curl -sf http://localhost:8000/v1/models >/dev/null && break
+  kill -0 "$VLLM_PID" 2>/dev/null || { tail -60 "$LOG/vllm_evox_heilbronn_triangle.log"; exit 1; }
+  sleep 10
+done
+curl -sf http://localhost:8000/v1/models >/dev/null || { tail -60 "$LOG/vllm_evox_heilbronn_triangle.log"; exit 1; }
+deactivate
+
+"$PY" -c "import yaml, numpy, scipy, pandas, networkx, openai" || {
+  echo "Project venv is missing deps. On a login node: $PY -m pip install -r $ROOT/requirements.txt"
+  exit 1
+}
+
+"$PY" run_skydiscover.py heilbronn_triangle \
+  --output "$ROOT/outputs/evox/heilbronn_triangle_baseline"

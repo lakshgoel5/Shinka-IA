@@ -1,0 +1,87 @@
+#!/bin/bash
+#PBS -N vllm_shared
+#PBS -P col870.cs1230848.course
+#PBS -q standard_ext
+#PBS -l select=1:ncpus=16:ngpus=1
+#PBS -l walltime=10:10:00
+#
+# One vLLM server for all five problem jobs, instead of each job loading its
+# own copy of the model on its own GPU. The five run_evox_*.pbs jobs no longer
+# request a GPU: they poll for ENDPOINT_FILE below and point --api-base at
+# this node's hostname over the cluster LAN.
+#
+# Start this FIRST, wait for "endpoint ready" in the log (or poll
+# ENDPOINT_FILE below), then qsub the five run_evox_*.pbs jobs.
+#
+# Batching upside: 5 concurrent search loops now share one vLLM instance's
+# continuous-batching scheduler instead of 5 separate instances each only
+# fed by one loop at a time, likely raising aggregate tokens/sec.
+#
+# Caveat: confirm with `qstat -Q` / a teammate whether this cluster's queues
+# ever allow ncpus-only (ngpus=0) select chunks. 00_reference.pbs's own
+# comment ("the queue just insists on ngpus=1") suggests standard_ext forces
+# a GPU reservation even for CPU-only work; if `standard` behaves the same,
+# the five CPU-only jobs below will still each reserve a GPU slot and this
+# whole exercise saves wall-clock-per-job but not GPU-node-count — check
+# before relying on the GPU savings in the report.
+#
+#   qsub jobs/serve_shared_vllm.pbs
+#   # wait for readiness, then:
+#   for p in prism cloudcast heilbronn_triangle signal_processing circle_packing_rect; do
+#     qsub -v PROBLEM=$p jobs/run_evox_shared.pbs
+#   done
+set -euo pipefail
+
+PROJ="/home/cse/btech/cs1230848/Sem7/COL870/project"
+ROOT="${PBS_O_WORKDIR:?submit with qsub from inside the idea folder}"  # the folder you ran qsub from (idea1, idea2, ...)
+LOG="$ROOT/jobs/logs"
+ENDPOINT_FILE="$ROOT/jobs/vllm_endpoint.txt"  # one vLLM server per folder
+mkdir -p "$LOG"
+rm -f "$ENDPOINT_FILE"
+
+source "$PROJ/vllm_env/bin/activate"
+export HF_HUB_OFFLINE=1 PYTHONUNBUFFERED=1 TOKENIZERS_PARALLELISM=false
+export VLLM_USE_FLASHINFER_SAMPLER=0 TORCHINDUCTOR_COMPILE_THREADS=1
+export VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
+unset http_proxy https_proxy ftp_proxy HTTP_PROXY HTTPS_PROXY
+
+HOST="$(hostname)"
+echo "=== $PBS_JOBID on $HOST  $(date)"
+
+# serve_qwen.sh must bind 0.0.0.0 (not 127.0.0.1) for other nodes to reach it
+# over the cluster LAN. If it hardcodes --host 127.0.0.1, add --host 0.0.0.0.
+# One port per folder, from the number the folder name ends in (idea1 / ia1 ->
+# 8000, ia2 -> 8001, ..., ia6 -> 8005), so several servers can share a GPU node.
+# Override with qsub -v PORT=....
+N="$(basename "$ROOT" | sed -n 's/^.*[^0-9]\([0-9][0-9]*\)$/\1/p')"
+export PORT="${PORT:-$((8000 + ${N:-1} - 1))}"
+# Refuse a port that is already taken, or the health check below would see
+# another job's server and this folder's runs would silently share it.
+if curl -s -o /dev/null --max-time 3 "http://localhost:$PORT/v1/models"; then
+  echo "port $PORT on $HOST is already in use; resubmit with qsub -v PORT=<free port>"
+  exit 1
+fi
+echo "vLLM port: $PORT"
+bash "$PROJ/serve_qwen.sh" > "$LOG/vllm_shared.log" 2>&1 &
+VLLM_PID=$!
+trap 'kill "$VLLM_PID" 2>/dev/null || true; rm -f "$ENDPOINT_FILE"' EXIT
+
+for i in $(seq 1 180); do
+  curl -sf "http://localhost:$PORT/v1/models" >/dev/null && break
+  kill -0 "$VLLM_PID" 2>/dev/null || { tail -60 "$LOG/vllm_shared.log"; exit 1; }
+  sleep 10
+done
+curl -sf "http://localhost:$PORT/v1/models" >/dev/null || { tail -60 "$LOG/vllm_shared.log"; exit 1; }
+
+# Also confirm it is reachable by hostname, not just localhost, before telling
+# the other jobs to use it.
+curl -sf "http://$HOST:$PORT/v1/models" >/dev/null || {
+  echo "vLLM answers on localhost but not on $HOST:$PORT -- check serve_qwen.sh's --host binding."
+  exit 1
+}
+
+echo "http://$HOST:$PORT/v1" > "$ENDPOINT_FILE"
+echo "endpoint ready: $(cat "$ENDPOINT_FILE")"
+
+# Keep the server up for the other jobs; they each point --api-base here.
+wait "$VLLM_PID"

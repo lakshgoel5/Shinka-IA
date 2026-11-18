@@ -1,0 +1,96 @@
+#!/bin/bash
+#PBS -N shinka_shared
+#PBS -P col870.cs1230848.course
+#PBS -q standard
+#PBS -l select=1:ncpus=16
+#PBS -l walltime=10:00:00
+#PBS -j oe
+#
+# Instance-aware ShinkaEvolve (run_shinka.py --instance-aware): CPU-only loop talking
+# to the vLLM server started by jobs/serve_shared_vllm.pbs in the SAME folder.
+#
+#   -v PROBLEM=<task>          required
+#   -v ARM=<arm>               full (default) | no_gate | no_partner | no_rate | no_ties | base
+#                              base = every part off (only the shared real-token prompt budget)
+#   -v ITERS=<n> OUTPUT=<dir>  optional
+# Output: outputs/shinka/<task>_ia_<arm>   Log: jobs/logs/shinka/ia_<arm>/<task>.log
+# Resume a stopped run: submit the SAME command again (the budget is the total, 500).
+#
+# Full method, all five tasks (THE submission run):
+#   qsub -v PROBLEM=prism,ARM=full -l walltime=05:00:00 jobs/run_shinka_shared.pbs
+#   qsub -v PROBLEM=cloudcast,ARM=full -l walltime=05:00:00 jobs/run_shinka_shared.pbs
+#   qsub -v PROBLEM=signal_processing,ARM=full -l walltime=05:00:00 jobs/run_shinka_shared.pbs
+#   qsub -v PROBLEM=circle_packing_rect,ARM=full -l walltime=10:00:00 jobs/run_shinka_shared.pbs
+#   qsub -v PROBLEM=heilbronn_triangle,ARM=full -l walltime=10:00:00 jobs/run_shinka_shared.pbs
+#
+# Extra task outside the five (LLM-SQL, 5 tables): compare the method with plain Shinka
+# under the same model and budget (repeat with OUTPUT=outputs/shinka/llm_sql_ia_<arm>_r2
+# for a second run; runs are stochastic):
+#   qsub -v PROBLEM=llm_sql,ARM=full -l walltime=06:00:00 jobs/run_shinka_shared.pbs
+#   qsub -v PROBLEM=llm_sql,ARM=base -l walltime=06:00:00 jobs/run_shinka_shared.pbs
+# Report on val, and on the whole tables for the published numbers:
+#   python problems/llm_sql/evaluator.py <best.py> --split full
+# Same for txn_scheduling (3 workloads; seed program copied unchanged):
+#   qsub -v PROBLEM=txn_scheduling,ARM=full -l walltime=05:00:00 jobs/run_shinka_shared.pbs
+#   qsub -v PROBLEM=txn_scheduling,ARM=base -l walltime=05:00:00 jobs/run_shinka_shared.pbs
+# its metrics include original_score = 1e6 / (1 + total makespan), the published number.
+#
+# Ablations: one folder per arm, same five lines with ARM=no_gate / no_ties / base.
+# no_partner and no_rate only differ from full on multi-instance tasks (prism,
+# cloudcast, signal_processing); on circle / heilbronn they equal the full run.
+set -euo pipefail
+
+: "${PROBLEM:?Pass -v PROBLEM=<task_name>, e.g. -v PROBLEM=cloudcast}"
+ARM="${ARM:-full}"
+case "$ARM" in
+  full)       ABLATE="" ;;
+  no_gate)    ABLATE="gate" ;;
+  no_partner) ABLATE="partner" ;;
+  no_rate)    ABLATE="rate" ;;
+  no_ties)    ABLATE="ties" ;;
+  base)       ABLATE="all" ;;
+  *) echo "unknown ARM=$ARM"; exit 1 ;;
+esac
+
+PROJ="/home/cse/btech/cs1230848/Sem7/COL870/project"
+ROOT="${PBS_O_WORKDIR:?submit with qsub from inside the experiment folder}"
+PY="$PROJ/COL870_Research/.venv/bin/python"  # shared venv
+SUFFIX="ia_${ARM}"
+LOG_DIR="$ROOT/jobs/logs/shinka/${SUFFIX}"
+LOG_FILE="$LOG_DIR/${PROBLEM}.log"
+ENDPOINT_FILE="$ROOT/jobs/vllm_endpoint.txt"  # one vLLM server per folder
+OUT="${OUTPUT:-$ROOT/outputs/shinka/${PROBLEM}_${SUFFIX}}"
+cd "$ROOT"
+mkdir -p "$LOG_DIR"
+exec >> "$LOG_FILE" 2>&1
+
+echo "=== $PBS_JOBID on $(hostname)  ARM=$ARM  PROBLEM=$PROBLEM  $(date)"
+echo "=== Output dir: $OUT"
+
+for i in $(seq 1 180); do
+  [ -s "$ENDPOINT_FILE" ] && break
+  sleep 10
+done
+[ -s "$ENDPOINT_FILE" ] || { echo "No $ENDPOINT_FILE after 30min -- is jobs/serve_shared_vllm.pbs running?"; exit 1; }
+API_BASE="$(cat "$ENDPOINT_FILE")"
+
+for i in $(seq 1 30); do
+  curl -sf "$API_BASE/models" >/dev/null && break
+  sleep 10
+done
+curl -sf "$API_BASE/models" >/dev/null || { echo "Shared vLLM at $API_BASE not reachable from this node."; exit 1; }
+echo "Using shared vLLM at $API_BASE"
+
+# 4 concurrent evaluations x 4 instance workers = 16 CPUs
+export PYTHONUNBUFFERED=1 EVAL_PARALLEL=4
+
+"$PY" -c "import yaml, numpy, scipy, pandas, networkx, openai, shinka" || {
+  echo "Missing deps. On a login node: $PY -m pip install -r $ROOT/requirements.txt"
+  exit 1
+}
+
+ARGS=("$PROBLEM" --output "$OUT" --api-base "$API_BASE" --instance-aware)
+[ -n "$ABLATE" ] && ARGS+=(--ablate "$ABLATE")
+[ -n "${ITERS:-}" ] && ARGS+=(--iterations "$ITERS")
+
+"$PY" run_shinka.py "${ARGS[@]}"

@@ -1,5 +1,0 @@
-numpy
-scipy
-pandas
-networkx>=3.2,<3.4
-pyyaml
